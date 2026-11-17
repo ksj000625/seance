@@ -9,8 +9,10 @@ import (
 	"time"
 )
 
+// Action is what SyncFile did to the backup file.
 type Action string
 
+// Actions returned by SyncFile.
 const (
 	None       Action = "none"
 	Copy       Action = "copy"

@@ -4,8 +4,8 @@ Baseline: [Effective Go](https://go.dev/doc/effective_go) and the [Google Go Sty
 
 ## Tooling
 
-- `gofmt` clean, `go vet` clean, `staticcheck` (v0.8.2, default checks) clean. CI enforces all three.
-- Skeleton stubs carry `//lint:ignore U1000 skeleton: used in Task N`. Delete the directive when the task uses the identifier; staticcheck flags directives that no longer match.
+- `scripts/check.sh` is the single list of checks (real-path leak, `gofmt`, `go vet`, `staticcheck` with its pinned version, `go test`). CI runs the same script.
+- Skeleton stubs carry `//lint:ignore U1000 skeleton: used in Task N`. **staticcheck does not report these when they go stale**, so delete the directive in the PR that starts using the identifier. `check.sh` prints how many remain.
 
 ## Packages and dependencies
 
@@ -19,8 +19,8 @@ Baseline: [Effective Go](https://go.dev/doc/effective_go) and the [Google Go Sty
 These are the design's "counts as failure" rules. Code that touches them needs a test for each case it affects.
 
 1. **Never overwrite, truncate, or delete existing backup bytes.** Previous content survives as a `.prev-<timestamp>-<n>` hard link (`os.Link`, retry with `n+1` on `EEXIST`).
-2. **Never modify source-tool files** (`~/.claude`, `~/.codex`). Open Codex SQLite files with `?mode=ro`. The one exception: restore creates a new file in an empty slot.
-3. **Restore never overwrites.** Write a temp file in the target directory, `fsync`, then `os.Link` it into place; `EEXIST` means skip.
+2. **Never modify source-tool files** (`~/.claude`, `~/.codex`). Open Codex SQLite files with `?mode=ro`. The only exception is restore, which may: create missing parent directories, create a temp file in the target directory (always removed afterwards, on success or skip), and link a new file into an empty slot.
+3. **Restore never overwrites.** Write a temp file in the target directory, `fsync`, `os.Link` it into place (`EEXIST` means skip), then remove the temp file in every case.
 4. **A parser failure never stops a backup.** Errors in one file are logged and the loop moves on.
 
 Whole-file writes go to a temp file in the same directory, are `fsync`ed, then renamed. Never `os.WriteFile` straight onto a backup path.
@@ -46,13 +46,12 @@ Whole-file writes go to a temp file in the same directory, are `fsync`ed, then r
 
 - Standard `testing` only; no assertion libraries.
 - Table-driven when a function has more than two cases. Names: `TestFunc_Case`.
-- Use `t.TempDir()` and `t.Setenv()`; never touch the real `~/.claude`, `~/.codex`, or `~/Library`.
-- Fixtures are synthetic and live in `testdata/`. Never commit real session transcripts.
-- Tests that read a real local corpus take a flag (`-corpus`, `-codex`) and `t.Skip` without it.
-- Test hooks are package-level `var`s (e.g. `var beforeLink = func(path string) {}`) with a comment saying which test uses them. No other mutable package state.
+- Use `t.TempDir()` and `t.Setenv()`. Default `go test` never touches the real `~/.claude`, `~/.codex`, or `~/Library`.
+- Fixtures are synthetic and live in `testdata/`. **Never commit real session data.** Reading it is allowed only in the plan's flag-gated corpus tests (`-corpus`, `-codex`, which `t.Skip` without the flag) and its manual verification steps.
+- Package-level `var`s are limited to sentinel errors and test seams (hooks like `var beforeLink = func(path string) {}`, thresholds like `warnTotalBytes`). A test seam's comment names the test that changes it. No other mutable package state.
 
 ## Comments
 
-- English. Every package has a package doc comment; exported identifiers have doc comments.
+- English. Every package has a package doc comment; exported identifiers have doc comments (not checked by CI; reviewers check).
 - Comment the why the code can't show, not the what.
 - A deliberate simplification with a known limit gets: `// shortcut: <the limit>, <when to upgrade>`.

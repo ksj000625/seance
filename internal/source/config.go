@@ -10,10 +10,19 @@ type Config struct {
 	DataDir    string `json:"data_dir"`    // ~/Library/Application Support/seance
 }
 
+// DefaultConfig resolves paths from the environment (CLAUDE_CONFIG_DIR, CODEX_HOME) and $HOME.
 func DefaultConfig() (Config, error) { return Config{}, errors.New("not implemented (Task 1)") }
+
+// LoadConfig reads config.json from dataDir. A missing file wraps os.ErrNotExist.
 func LoadConfig(dataDir string) (Config, error) {
 	return Config{}, errors.New("not implemented (Task 1)")
 }
-func (c Config) Save() error                             { return errors.New("not implemented (Task 1)") }
-func (c Config) Root(h Harness) string                   { panic("not implemented (Task 1)") }
+
+// Save writes config.json into c.DataDir.
+func (c Config) Save() error { return errors.New("not implemented (Task 1)") }
+
+// Root returns the source root directory for h.
+func (c Config) Root(h Harness) string { panic("not implemented (Task 1)") }
+
+// BackupPath returns DataDir/backups/<h>/<rel>.
 func (c Config) BackupPath(h Harness, rel string) string { panic("not implemented (Task 1)") }

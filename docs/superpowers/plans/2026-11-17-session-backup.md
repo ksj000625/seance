@@ -87,9 +87,7 @@ Expected: `CODEX_RESTORE=yes` if the previous conversation shows up, `CODEX_REST
 
 In `docs/measurements.md`, write `APPEND_ONLY=yes|no`, `CLAUDE_RESTORE=yes|no`, `CODEX_RESTORE=yes|no`, each with a one-line justification. If `CLAUDE_RESTORE=no`, tell the user before starting Task 9 (the differentiator disappears).
 
-```bash
-git add docs/measurements.md && git commit -m "docs: measurement results"
-```
+Open a PR with `docs/measurements.md` from `docs/<issue>-measurements` (see CONTRIBUTING.md).
 
 ---
 

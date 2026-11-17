@@ -29,7 +29,7 @@ docs/1-conventions
 [Conventional Commits](https://www.conventionalcommits.org/), in English.
 
 ```
-<type>(<optional scope>): <imperative summary, ≤72 chars, no period>
+<type>(<optional scope>): <imperative summary>   # whole line ≤72 chars, no trailing period
 
 <optional body: why, not what>
 ```
@@ -50,17 +50,10 @@ docs/1-conventions
 
 ## Pull requests
 
-- **Title is a Conventional Commit.** It becomes the single squash commit on `main`. CI checks the format.
+- **Title is a Conventional Commit**, at most 72 characters, no trailing period. It becomes the single squash commit on `main` (repo setting: squash title = PR title). CI checks it; titles from GitHub's Revert button are allowed.
 - Body follows the template: what, why, `Closes #N`, how it was verified.
-- Before opening, run locally:
-
-  ```sh
-  gofmt -l .                      # must print nothing
-  go vet ./...
-  go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
-  go test ./...
-  ```
-
+- Before opening, run `./scripts/check.sh` (the same script CI runs).
+- If the PR starts using an identifier marked `//lint:ignore U1000 skeleton`, delete that directive. staticcheck does not flag stale U1000 directives.
 - Merge is **squash only**; the branch is deleted on merge.
 - A PR that touches backup or restore code must include tests for the failure cases it affects (see [data safety](docs/coding-conventions.md#data-safety)).
 

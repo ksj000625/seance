@@ -7,12 +7,14 @@ import (
 	"io"
 )
 
+// Message is one user or assistant text turn.
 type Message struct {
 	Role string // "user" | "assistant"
 	Text string
 	Time string
 }
 
+// Session is what the index needs from one session file.
 type Session struct {
 	NativeID, ParentID, CWD, Title, StartedAt, LastActivity, HistoryMode string
 	Messages                                                             []Message

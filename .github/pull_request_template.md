@@ -10,11 +10,9 @@ Closes #
 
 ## How it was verified
 
-- [ ] `gofmt -l .` prints nothing
-- [ ] `go vet ./...`
-- [ ] `staticcheck ./...`
-- [ ] `go test ./...`
-- [ ] Manual check (if the task has one):
+<!-- CI runs scripts/check.sh. List only what CI can't see: manual runs, measurements. -->
+
+- [ ] Removed `//lint:ignore U1000 skeleton` directives for identifiers this PR starts using (or none apply)
 
 ## Notes for the reviewer
 
