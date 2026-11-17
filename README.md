@@ -6,6 +6,7 @@ A macOS CLI that continuously backs up Claude Code and Codex CLI sessions byte f
 
 - Design: [docs/2026-11-17-session-backup-design.md](docs/2026-11-17-session-backup-design.md)
 - Research and measurements: [docs/2026-11-17-session-backup-draft-v2.md](docs/2026-11-17-session-backup-draft-v2.md)
+- Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) · Coding conventions: [docs/coding-conventions.md](docs/coding-conventions.md)
 - Implementation plan: [docs/superpowers/plans/2026-11-17-session-backup.md](docs/superpowers/plans/2026-11-17-session-backup.md)
 
 ## Layout

@@ -7,8 +7,10 @@ import (
 	"strings"
 )
 
+// Harness identifies a source tool whose sessions are backed up.
 type Harness string
 
+// Supported harnesses.
 const (
 	Claude Harness = "claude"
 	Codex  Harness = "codex"

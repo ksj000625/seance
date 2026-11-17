@@ -8,6 +8,7 @@ import (
 	"github.com/ksj000625/seance/internal/source"
 )
 
+// Handler serves the UI. Requests need the token and Host must equal host.
 func Handler(db *index.DB, c source.Config, token, host string) http.Handler {
 	panic("not implemented (Task 11)")
 }
