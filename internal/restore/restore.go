@@ -8,6 +8,8 @@ import (
 )
 
 // codexRestoreSupported is decided by the Task 0 measurement (docs/measurements.md).
+//
+//lint:ignore U1000 skeleton: used in Task 9
 const codexRestoreSupported = false
 
 var (

@@ -18,9 +18,11 @@ const (
 	Generation Action = "generation"
 )
 
+//lint:ignore U1000 skeleton: used in Task 2
 const edgeSize = 4096
 
 // SyncFile brings dst up to date with src. Rules: design doc §7.
 func SyncFile(src, dst string) (Action, error) { return None, errors.New("not implemented (Task 2)") }
 
+//lint:ignore U1000 skeleton: used in Task 2
 func prevName(dst string, now time.Time, n int) string { panic("not implemented (Task 2)") }

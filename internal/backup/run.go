@@ -18,8 +18,10 @@ var ErrLocked = errors.New("another sync is running")
 
 // Warning thresholds. Variables so tests can lower them.
 var (
-	warnTotalBytes  int64 = 5 << 30
-	warnGenerations       = 10
+	//lint:ignore U1000 skeleton: used in Task 3
+	warnTotalBytes int64 = 5 << 30
+	//lint:ignore U1000 skeleton: used in Task 3
+	warnGenerations = 10
 )
 
 func Run(c source.Config, log io.Writer) (Report, error) {
