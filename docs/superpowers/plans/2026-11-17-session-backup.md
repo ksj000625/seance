@@ -75,7 +75,7 @@ Expected: a response that mentions the previous question ("say hi") → `CLAUDE_
 - [ ] **Step 4: Verify Codex restore (with a throwaway session)**
 
 ```bash
-d=$(mktemp -d) && cd $d && codex exec "say hi"   # find the session id in the output → ID
+d=$(mktemp -d) && cd $d && codex exec --skip-git-repo-check "say hi" </dev/null   # find the session id in the output → ID
 p=$(sqlite3 ~/.codex/state_5.sqlite "select rollout_path from threads where id='$ID'") && cp "$p" /tmp/seance-measure/
 codex delete $ID
 sqlite3 ~/.codex/state_5.sqlite "select count(*) from threads where id='$ID'"   # whether the row was deleted
