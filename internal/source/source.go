@@ -3,7 +3,10 @@
 package source
 
 import (
-	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -24,7 +27,48 @@ type File struct {
 }
 
 // Enumerate finds all session files of both harnesses. A missing root yields no files for that harness.
-func Enumerate(c Config) ([]File, error) { return nil, errors.New("not implemented (Task 1)") }
+func Enumerate(c Config) ([]File, error) {
+	var out []File
+	claude := func(rel string) bool { return strings.HasSuffix(rel, ".jsonl") }
+	// Codex: sessions/ recursive, archived_sessions/ direct children only.
+	codex := func(rel string) bool {
+		name := filepath.Base(rel)
+		if !strings.HasPrefix(name, "rollout-") || !(strings.HasSuffix(name, ".jsonl") || strings.HasSuffix(name, ".jsonl.zst")) {
+			return false
+		}
+		return strings.HasPrefix(rel, "sessions/") || filepath.Dir(rel) == "archived_sessions"
+	}
+	for _, w := range []struct {
+		h     Harness
+		match func(rel string) bool
+	}{{Claude, claude}, {Codex, codex}} {
+		root := c.Root(w.h)
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if path == root && os.IsNotExist(err) {
+					return nil
+				}
+				return err
+			}
+			if d.Type()&fs.ModeSymlink != 0 || d.IsDir() || IsBackupArtifact(d.Name()) {
+				return nil
+			}
+			r, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			rel := filepath.ToSlash(r)
+			if w.match(rel) {
+				out = append(out, File{Harness: w.h, Rel: rel, Abs: path})
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("enumerate %s: %w", w.h, err)
+		}
+	}
+	return out, nil
+}
 
 // IsBackupArtifact reports whether name is a previous-generation or temp file in the backup folder.
 func IsBackupArtifact(name string) bool {
