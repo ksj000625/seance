@@ -3,9 +3,9 @@
 package source
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -42,10 +42,21 @@ func Enumerate(c Config) ([]File, error) {
 		h     Harness
 		match func(rel string) bool
 	}{{Claude, claude}, {Codex, codex}} {
-		root := c.Root(w.h)
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		// WalkDir Lstats the root, so a symlinked root would silently yield nothing: resolve it first.
+		root, err := filepath.EvalSymlinks(c.Root(w.h))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("resolve %s root: %w", w.h, err)
+		}
+		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
-				if path == root && os.IsNotExist(err) {
+				// A path vanishing mid-walk (session deleted during sync) must not fail the whole harness.
+				if errors.Is(err, fs.ErrNotExist) && path != root {
+					if d != nil && d.IsDir() {
+						return fs.SkipDir
+					}
 					return nil
 				}
 				return err

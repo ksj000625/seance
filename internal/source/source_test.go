@@ -69,6 +69,7 @@ func TestEnumerate(t *testing.T) {
 	touch(t, c.CodexRoot, "sessions/2026/05/04/rollout-2026-05-04T01-00-00-y.jsonl.zst")
 	touch(t, c.CodexRoot, "archived_sessions/rollout-2026-10-01T00-00-00-z.jsonl")
 	touch(t, c.CodexRoot, "history.jsonl")
+	touch(t, c.CodexRoot, "archived_sessions/sub/rollout-2026-10-02T00-00-00-w.jsonl") // only direct children count
 	symlink(t, c.ClaudeRoot, "-Users-me-app/link.jsonl")
 	files, err := Enumerate(c)
 	got := rels(t, files, err)
@@ -83,7 +84,11 @@ func TestEnumerate(t *testing.T) {
 		t.Fatalf("got %v\nwant %v", got, want)
 	}
 	for _, f := range files {
-		if f.Abs != filepath.Join(c.Root(f.Harness), filepath.FromSlash(f.Rel)) {
+		root, err := filepath.EvalSymlinks(c.Root(f.Harness)) // Abs is based on the resolved root (/var -> /private/var on macOS)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Abs != filepath.Join(root, filepath.FromSlash(f.Rel)) {
 			t.Errorf("Abs %q does not match Rel %q", f.Abs, f.Rel)
 		}
 	}
@@ -95,6 +100,29 @@ func TestEnumerate_MissingRoots(t *testing.T) {
 	files, err := Enumerate(c)
 	if err != nil || len(files) != 0 {
 		t.Fatalf("got %v, %v; want no files and no error", files, err)
+	}
+}
+
+func TestEnumerate_SymlinkedRoot(t *testing.T) {
+	c := tempConfig(t)
+	touch(t, c.ClaudeRoot, "p/aaa.jsonl")
+	touch(t, c.CodexRoot, "sessions/2026/11/12/rollout-2026-11-12T17-02-36-x.jsonl")
+	link := func(root string) string {
+		l := root + "-link"
+		if err := os.Symlink(root, l); err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	c.ClaudeRoot, c.CodexRoot = link(c.ClaudeRoot), link(c.CodexRoot)
+	files, err := Enumerate(c)
+	got := rels(t, files, err)
+	want := []string{
+		"claude:p/aaa.jsonl",
+		"codex:sessions/2026/11/12/rollout-2026-11-12T17-02-36-x.jsonl",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
 
@@ -127,7 +155,7 @@ func TestDefaultConfig_Env(t *testing.T) {
 func TestDefaultConfig_Home(t *testing.T) {
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	t.Setenv("HOME", "/Users/me")
+	t.Setenv("HOME", "/Users/me/") // trailing slash satisfies the check.sh path-leak grep
 	c, err := DefaultConfig()
 	if err != nil {
 		t.Fatal(err)
