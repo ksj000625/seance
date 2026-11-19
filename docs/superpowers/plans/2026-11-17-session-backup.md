@@ -219,11 +219,11 @@ func TestRun_FileErrorContinues(t *testing.T) // chmod 000 one source file → E
 func TestRun_Locked(t *testing.T)        // Run while the test holds the flock on backups/.lock → ErrLocked
 func TestRun_GenerationWarning(t *testing.T) // Run while shrinking the same file 11 times → Warnings contains that file path
 ```
-(For the free-space warning, keep the threshold in a package variable `warnFreeBytes`, raise it to `1 << 62` in the test so any real volume is below it, and add `TestRun_FreeSpaceWarning`)
+(For the free-space warning, keep the threshold in a package variable `warnFreeBytes`, raise it to `1 << 62` in `TestRun_FreeSpaceWarning` so any real volume is below it. Every other Run test sets it to 0 in its setup so the host's free disk never changes `Report.Warnings`; `TestRun_BacksUpBoth` also asserts `len(Warnings)==0`)
 
 - [ ] **Step 2: Verify failure** — Run: `go test ./internal/backup/ -run Run` / Expected: FAIL
 
-- [ ] **Step 3: Implement** — For the lock, open `backups/.lock` and call `syscall.Flock(fd, LOCK_EX|LOCK_NB)`; on `EWOULDBLOCK`, return `ErrLocked`. Per-file errors write one line to `log` and do `Errors++`. Warning aggregation: after finishing, read free space with `syscall.Statfs(c.DataDir)` (`Bavail * Bsize`) and WalkDir `backups/` to count `.prev-` files per file
+- [ ] **Step 3: Implement** — For the lock, open `backups/.lock` and call `syscall.Flock(fd, LOCK_EX|LOCK_NB)`; on `EWOULDBLOCK`, return `ErrLocked`. Per-file errors write one line to `log` and do `Errors++`. Warning aggregation: after finishing, read free space with `syscall.Statfs(c.DataDir)` as `s.Bavail * uint64(s.Bsize)` and warn if it is below `uint64(warnFreeBytes)`; a `Statfs` error is one line in `log` and the run continues and WalkDir `backups/` to count `.prev-` files per file
 
 - [ ] **Step 4: Pass + measure on a real Mac**
 
@@ -511,7 +511,7 @@ func TestRestore_CodexUnsupported(t *testing.T)   // when codexRestoreSupported=
 - Consumes: `source.LoadConfig`, `backup.Report` (`last_sync.json`), `index.Open`, the warning computation logic in `DB.Update` — extract the warning computation from `internal/index/update.go` into `func (db *DB) Warnings(c source.Config) ([]string, error)` so Update and doctor share it
 - Produces: `type check struct{ Name string; OK bool; Detail string }`; `func doctorChecks(c source.Config, now time.Time) []check`; `runDoctor` prints `✓/✗ name — detail`, exit 1 if any is ✗
 
-Checks: config.json exists, ClaudeRoot and CodexRoot exist (if missing, not ✗ but ✓ with "not found (tool not used)"), DataDir is writable, launchd registration (`launchctl print gui/<uid>/local.seance.sync` exit 0), last sync within 15 minutes (`last_sync.json`), last sync `Errors==0`, 0 backup warnings, total size of `backups/` (always ✓; Detail is the size, information only), 0 Codex source-of-truth drift warnings.
+Checks: config.json exists, ClaudeRoot and CodexRoot exist (if missing, not ✗ but ✓ with "not found (tool not used)"), DataDir is writable, launchd registration (`launchctl print gui/<uid>/local.seance.sync` exit 0), last sync within 15 minutes (`last_sync.json`), last sync `Errors==0`, 0 backup warnings, total size of `backups/` (doctor WalkDirs it and sums file sizes; always ✓, Detail is the size, information only), 0 Codex source-of-truth drift warnings.
 
 - [ ] **Step 1: Failing tests**
 
@@ -519,6 +519,7 @@ Checks: config.json exists, ClaudeRoot and CodexRoot exist (if missing, not ✗ 
 func TestDoctor_StaleSync(t *testing.T)   // last_sync.json FinishedAt = now-20m → that check OK==false
 func TestDoctor_MissingCodexIsOK(t *testing.T) // CodexRoot missing → OK==true, Detail contains "not used"
 func TestDoctor_Warnings(t *testing.T)    // last_sync.json with 1 Warning → that check OK==false
+func TestDoctor_BackupSize(t *testing.T)  // 2 synthetic files under backups/ → that check OK==true, Detail contains their summed size
 ```
 (For the launchd check, use `var launchctlPrint = func() error` and swap it in the test)
 

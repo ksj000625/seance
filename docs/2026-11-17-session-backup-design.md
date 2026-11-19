@@ -149,7 +149,7 @@ flowchart TD
 - Full copies always go to `dst.tmp-<pid>`, then fsync, then rename
 - An error on one file is only logged and we move on to the next file. The whole sync fails only when the backup root is not writable
 - Concurrency guard: `flock` on `backups/.lock`. If a launchd run and a manual `seance sync` by the user overlap, the later one exits immediately
-- Previous generations are **never deleted automatically** (designer's call — the "losing past content is failure" principle). Instead, if free space on the volume holding the data folder drops below 10GB or a single file has more than 10 generations (= a sign that append-only is repeatedly being violated), a warning goes to `sync.log` and `seance doctor`. The total size of `backups/` is not a warning (a heavy user's sessions alone can exceed any fixed number); `seance doctor` shows it as information. Backups are stored uncompressed in v1; compressing files that stopped changing is post-v1 work (#20). If the disk fills up and writes fail, existing backups are left untouched and only that file is skipped
+- Previous generations are **never deleted automatically** (designer's call — the "losing past content is failure" principle). Instead, if free space on the volume holding the data folder drops below 10GB (as `df` reports it: APFS purgeable space is not counted, so Finder may show more) or a single file has more than 10 generations (= a sign that append-only is repeatedly being violated), a warning goes to `sync.log` and `seance doctor`. The total size of `backups/` is not a warning (a heavy user's sessions alone can exceed any fixed number); `seance doctor` shows it as information. Backups are stored uncompressed in v1; compressing files that stopped changing is post-v1 work (#20). If the disk fills up and writes fail, existing backups are left untouched and only that file is skipped
 
 ### When the source disappears
 
@@ -157,7 +157,7 @@ The backup engine does nothing (the backup is kept). The "source deleted" determ
 
 ### Cost
 
-With 4,500 files, one sync is 4,500 `stat` calls plus reading only changed files. With no changes, expected to be on the order of tens of ms (not measured; to be measured in build phase 1).
+With a few thousand files, one sync is one `stat` call per file plus reading only changed files. With no changes, expected to be on the order of tens of ms (not measured; to be measured in build phase 1).
 
 ## 8. Indexer
 
