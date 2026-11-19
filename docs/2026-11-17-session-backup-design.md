@@ -149,7 +149,7 @@ flowchart TD
 - Full copies always go to `dst.tmp-<pid>`, then fsync, then rename
 - An error on one file is only logged and we move on to the next file. The whole sync fails only when the backup root is not writable
 - Concurrency guard: `flock` on `backups/.lock`. If a launchd run and a manual `seance sync` by the user overlap, the later one exits immediately
-- Previous generations are **never deleted automatically** (designer's call — the "losing past content is failure" principle). Instead, if `backups/` exceeds 5GB in total or a single file has more than 10 generations (= a sign that append-only is repeatedly being violated), a warning goes to `sync.log` and `seance doctor`. If the disk fills up and writes fail, existing backups are left untouched and only that file is skipped
+- Previous generations are **never deleted automatically** (designer's call — the "losing past content is failure" principle). Instead, if free space on the volume holding the data folder drops below 10GB or a single file has more than 10 generations (= a sign that append-only is repeatedly being violated), a warning goes to `sync.log` and `seance doctor`. The total size of `backups/` is not a warning (a heavy user's sessions alone can exceed any fixed number); `seance doctor` shows it as information. Backups are stored uncompressed in v1; compressing files that stopped changing is post-v1 work (#20). If the disk fills up and writes fail, existing backups are left untouched and only that file is skipped
 
 ### When the source disappears
 
@@ -271,7 +271,7 @@ seance resume <key>
 seance restore <key>
 seance ui                 start UI on a random port on 127.0.0.1 and open the browser; Ctrl-C to quit
 seance reindex            clear state.db index tables and rebuild from backups
-seance doctor             paths, permissions, launchd status, last sync time, Codex source-of-truth drift detection
+seance doctor             paths, permissions, launchd status, last sync time, total backup size, Codex source-of-truth drift detection
 ```
 
 - `<key>` accepts a prefix of 8 or more characters of the session id (like git commit hashes). If ambiguous, list the candidates

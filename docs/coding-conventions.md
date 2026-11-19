@@ -48,7 +48,7 @@ Whole-file writes go to a temp file in the same directory, are `fsync`ed, then r
 - Table-driven when a function has more than two cases. Names: `TestFunc_Case`.
 - Use `t.TempDir()` and `t.Setenv()`. Default `go test` never touches the real `~/.claude`, `~/.codex`, or `~/Library`.
 - Fixtures are synthetic and live in `testdata/`. **Never commit real session data.** Reading it is allowed only in the plan's flag-gated corpus tests (`-corpus`, `-codex`, which `t.Skip` without the flag) and its manual verification steps.
-- Package-level `var`s are limited to sentinel errors and test seams (hooks like `var beforeLink = func(path string) {}`, thresholds like `warnTotalBytes`). A test seam's comment names the test that changes it. No other mutable package state.
+- Package-level `var`s are limited to sentinel errors and test seams (hooks like `var beforeLink = func(path string) {}`, thresholds like `warnFreeBytes`). A test seam's comment names the test that changes it. No other mutable package state.
 
 ## Comments
 

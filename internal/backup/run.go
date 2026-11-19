@@ -19,10 +19,10 @@ type Report struct {
 var ErrLocked = errors.New("another sync is running")
 
 // Warning thresholds. Variables because TestRun_GenerationWarning and
-// TestRun_SizeWarning (Task 3) lower them.
+// TestRun_FreeSpaceWarning (Task 3) change them.
 var (
 	//lint:ignore U1000 skeleton: used in Task 3
-	warnTotalBytes int64 = 5 << 30
+	warnFreeBytes int64 = 10 << 30
 	//lint:ignore U1000 skeleton: used in Task 3
 	warnGenerations = 10
 )
