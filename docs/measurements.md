@@ -10,7 +10,7 @@ Results from running plan Task 0 on the author's machine. Only throwaway session
 
 ## Notes for later tasks
 
-- Task 2: `APPEND_ONLY` holds, so "backup size = copy offset" stands as designed.
+- Task 2: `APPEND_ONLY` holds for Claude session files, so "backup size = copy offset" stands as designed. Codex rollouts were not measured; a violation there is caught by the edge comparison and preserved as a generation.
 - Task 9: set `codexRestoreSupported = true`. Restore never needs to write Codex's SQLite files, which keeps the "never modify source-tool files" rule intact.
 - Codex restore was verified with `codex exec resume`, not the interactive `codex resume` TUI. Both take a session UUID; check the TUI once during Task 9's manual step.
 - `codex exec` waits for stdin when stdin is not a terminal ("Reading additional input from stdin..."). Scripts must pass `</dev/null`.
