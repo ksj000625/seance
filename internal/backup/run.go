@@ -19,10 +19,10 @@ type Report struct {
 // ErrLocked means another sync holds backups/.lock.
 var ErrLocked = errors.New("another sync is running")
 
-// warnFreeBytes is a variable because tests set it: TestMain sets 0 so the host's free disk
-// can't change results, and TestSyncFile_LowDisk / TestRun_FreeSpaceWarning raise it.
+// warnFreeBytes is a variable because TestMain sets 0 so the host's free disk can't change
+// results, and TestRun_FreeSpaceWarning raises it.
 //
-//lint:ignore U1000 skeleton: used in Task 2
+//lint:ignore U1000 skeleton: used in Task 3
 var warnFreeBytes int64 = 10 << 30
 
 //lint:ignore U1000 skeleton: used in Task 3

@@ -1,5 +1,5 @@
 // Package backup incrementally copies source files byte for byte.
-// It keeps no state: the size of the backup file is the copy offset.
+// It keeps no state: the size of a raw backup file is the copy offset.
 // It must not import index or parse — backups must keep running when the parser breaks (enforced by arch_test.go).
 // No code path overwrites, truncates, or deletes existing backup bytes.
 // A source idle for coldAfter when first backed up is stored gzip-compressed as dst.gz (design doc §7).
@@ -22,8 +22,14 @@ const (
 	Generation Action = "generation"
 )
 
-// ErrLowDisk means a whole-file write was skipped because it would leave less than warnFreeBytes free.
+// ErrLowDisk means a whole-file write was skipped because it would leave less than minFreeBytes free.
 var ErrLowDisk = errors.New("not enough free disk space")
+
+// minFreeBytes is the free-space floor for whole-file writes. A variable because TestMain sets 0
+// and TestSyncFile_LowDisk / TestRun_LowDiskSkips raise it.
+//
+//lint:ignore U1000 skeleton: used in Task 2
+var minFreeBytes int64 = 1 << 30
 
 //lint:ignore U1000 skeleton: used in Task 2
 const coldAfter = 7 * 24 * time.Hour
