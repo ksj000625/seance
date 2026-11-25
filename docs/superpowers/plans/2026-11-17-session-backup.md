@@ -19,7 +19,7 @@
 - No licensing or payment code. v1 is entirely free
 - **There is no code path that overwrites, truncates, or deletes existing bytes of a backup.** Previous generations are preserved with `os.Link`
 - **Source tool files (`~/.claude`, `~/.codex`) are read-only.** Exception: restore creating a new file in an empty slot. Codex `state_N.sqlite` and `thread_history_1.sqlite` are opened only with `?mode=ro`
-- Fixed values: comparison window `edgeSize = 4096`, launchd `StartInterval = 300`, warning thresholds of less than 10GB free on the volume holding `DataDir` (`10 << 30`) or more than 10 previous generations per file, title 60 characters (in runes), fallback title format `"Session 2006-01-02 15:04"` (local time), session key prefix minimum 8 characters
+- Fixed values: comparison window `edgeSize = 4096`, launchd `StartInterval = 300`, first-copy compression for sources idle more than 7 days (`coldAfter = 7 * 24 * time.Hour`, gzip header comment `seance1 size=<n> head=<sha256 hex of first 4KB> tail=<sha256 hex of last 4KB>`), warning thresholds of less than 10GB free on the volume holding `DataDir` (`10 << 30`) or more than 10 previous generations per file, title 60 characters (in runes), fallback title format `"Session 2006-01-02 15:04"` (local time), session key prefix minimum 8 characters
 - launchd label (provisional): `local.seance.sync`, plist path `~/Library/LaunchAgents/local.seance.sync.plist`
 - UI binds only to `127.0.0.1`, random token required
 - Do not add a `Co-Authored-By` trailer to commit messages (user's global rule)
@@ -159,8 +159,10 @@ Exactly the spec section 7 "single file handling rules".
 
 **Interfaces:**
 - Produces:
-  - `type Action string`; `const None Action = "none"`, `Copy = "copy"`, `Append = "append"`, `Generation = "generation"`
-  - `func SyncFile(src, dst string) (Action, error)`
+  - `type Action string`; `const None Action = "none"`, `Copy = "copy"`, `Compress = "compress"`, `Append = "append"`, `Generation = "generation"`
+  - `func SyncFile(src, dst string) (Action, error)` — `dst` is always the raw path; SyncFile itself decides whether `dst` or `dst + ".gz"` is the current backup
+  - `var ErrLowDisk = errors.New("not enough free disk space")` — returned (dst untouched) when a whole-file write would leave less than `warnFreeBytes` free
+  - `const coldAfter = 7 * 24 * time.Hour`
   - `const edgeSize = 4096`
   - `func prevName(dst string, now time.Time, n int) string` → `dst + ".prev-" + now.Format("20060102T150405") + "-" + strconv.Itoa(n)`
 
@@ -182,13 +184,19 @@ func TestSyncFile_GenerationNameCollision(t *testing.T) {
 	// two Generations in the same second (two shrinks) → 2 prev files (-1, -2), each preserving its own old content
 }
 func TestSyncFile_SrcVanished(t *testing.T)        // no src → returns an error, dst unchanged
+func TestSyncFile_ColdCompressed(t *testing.T)     // src mtime set 8 days back (os.Chtimes) → Compress, dst absent, gunzip(dst.gz)==src, header comment matches the format
+func TestSyncFile_ColdNoChange(t *testing.T)       // second call on the same cold src → None
+func TestSyncFile_ColdResumed(t *testing.T)        // after Compress, append to src → Generation, dst==src, dst.gz gone, exactly one dst.gz.prev-* whose bytes == the old dst.gz
+func TestSyncFile_ColdZstNotGzipped(t *testing.T)  // cold x.jsonl.zst → Copy, raw dst, no .gz
+func TestSyncFile_LowDisk(t *testing.T)            // warnFreeBytes = 1 << 62 → new file returns ErrLowDisk, no dst/dst.gz/tmp left; a resumed cold file (dst.gz + grown src) returns ErrLowDisk with dst.gz still in place and no .prev; an Append still succeeds
 ```
+(`TestMain` sets `warnFreeBytes = 0` so the host's free disk never changes results; tests that need the guard raise it and restore it with `t.Cleanup`)
 
 - [ ] **Step 2: Verify failure** — Run: `go test ./internal/backup/ -run SyncFile` / Expected: FAIL
 
-- [ ] **Step 3: Implement** — Decision order follows the spec section 7 diagram. Compare dst's `[0, min(edgeSize,dstSize))` and `[max(0,dstSize-edgeSize), dstSize)` with the same offsets in src using `bytes.Equal`. For `.zst` (name ends in `.zst`), a size difference or a difference in the head or tail window means Generation. Generation preservation: starting at n=1, if `os.Link(dst, prevName(...))` returns `os.IsExist`, retry with n++ → then do a full copy. Full copy: write to `dst + ".tmp-" + pid`, `Sync()`, then `os.Rename`. Append: open with `O_APPEND|O_WRONLY`, `io.CopyN(f, srcAt(dstSize), srcSize-dstSize)`, then `Sync()`. Measure the src size only once at the start. Parent folders via `os.MkdirAll(…, 0o700)`
+- [ ] **Step 3: Implement** — Decision order follows the spec section 7 diagram. Compare dst's `[0, min(edgeSize,dstSize))` and `[max(0,dstSize-edgeSize), dstSize)` with the same offsets in src using `bytes.Equal`. For `.zst` (name ends in `.zst`), a size difference or a difference in the head or tail window means Generation. Generation preservation: starting at n=1, if `os.Link(dst, prevName(...))` returns `os.IsExist`, retry with n++ → then do a full copy. Full copy: write to `dst + ".tmp-" + pid`, `Sync()`, then `os.Rename`. Append: open with `O_APPEND|O_WRONLY`, `io.CopyN(f, srcAt(dstSize), srcSize-dstSize)`, then `Sync()`. Measure the src size only once at the start. Parent folders via `os.MkdirAll(…, 0o700)`. Compression: if neither `dst` nor `dst.gz` exists, the name does not end in `.zst`, and `time.Since(mtime) > coldAfter`, gzip into `dst.gz.tmp-<pid>` with the header comment set, fsync, rename. If only `dst.gz` exists, read just its header (`gzip.NewReader(f).Header.Comment`) and compare against src; on mismatch, link it to `prevName(dst+".gz", …)`, `os.Remove(dst + ".gz")` (bytes survive under the link), then full-copy raw to `dst`. Free-space guard before every whole-file write: `syscall.Statfs(filepath.Dir(dst))`, `Bavail*uint64(Bsize) < uint64(srcSize) + uint64(warnFreeBytes)` → `ErrLowDisk` (written as an addition so it cannot underflow), checked before any link, remove, or tmp write so a skipped file leaves the existing backup untouched
 
-- [ ] **Step 4: Verify pass** — Run: `go test ./internal/backup/ -run SyncFile -v` / Expected: 10 PASS
+- [ ] **Step 4: Verify pass** — Run: `go test ./internal/backup/ -run SyncFile -v` / Expected: 15 PASS
 
 - [ ] **Step 5: Commit** — `git commit -am "feat: per-file incremental backup with generation preservation"` (`git add` new files first)
 
@@ -204,7 +212,7 @@ func TestSyncFile_SrcVanished(t *testing.T)        // no src → returns an erro
 **Interfaces:**
 - Consumes: `source.Enumerate`, `source.Config.BackupPath`, `SyncFile`
 - Produces:
-  - `type Report struct { Files, Copied, Appended, Generations, Errors int; Warnings []string; StartedAt, FinishedAt time.Time }`
+  - `type Report struct { Files, Copied, Compressed, Appended, Generations, Skipped, Errors int; Warnings []string; StartedAt, FinishedAt time.Time }` — `Skipped` counts `ErrLowDisk` files (each also one warning line), not errors
   - `var ErrLocked = errors.New("another sync is running")`
   - `func Run(c source.Config, log io.Writer) (Report, error)`
   - `cmd/seance`: `func runSync(args []string) int` — load config (`DefaultConfig` if missing) → `backup.Run` → (index update added in Task 7) → save the Report to `DataDir/last_sync.json`. On `ErrLocked`, print a one-line message and exit 0
@@ -218,18 +226,19 @@ func TestRun_MissingRoot(t *testing.T)   // CodexRoot is a nonexistent path → 
 func TestRun_FileErrorContinues(t *testing.T) // chmod 000 one source file → Errors==1, the rest backed up, err==nil
 func TestRun_Locked(t *testing.T)        // Run while the test holds the flock on backups/.lock → ErrLocked
 func TestRun_GenerationWarning(t *testing.T) // Run while shrinking the same file 11 times → Warnings contains that file path
+func TestRun_FreeSpaceWarning(t *testing.T) // warnFreeBytes = 1 << 62 → Skipped==2, Errors==0, err==nil, Warnings mention low free space
 ```
-(For the free-space warning, keep the threshold in a package variable `warnFreeBytes`, raise it to `1 << 62` in `TestRun_FreeSpaceWarning` so any real volume is below it. Every other Run test sets it to 0 in its setup so the host's free disk never changes `Report.Warnings`; `TestRun_BacksUpBoth` also asserts `len(Warnings)==0`)
+(`warnFreeBytes` is 0 for every other test via Task 2's `TestMain`; `TestRun_BacksUpBoth` also asserts `len(Warnings)==0`)
 
 - [ ] **Step 2: Verify failure** — Run: `go test ./internal/backup/ -run Run` / Expected: FAIL
 
-- [ ] **Step 3: Implement** — For the lock, open `backups/.lock` and call `syscall.Flock(fd, LOCK_EX|LOCK_NB)`; on `EWOULDBLOCK`, return `ErrLocked`. Per-file errors write one line to `log` and do `Errors++`. Warning aggregation: after finishing, read free space with `syscall.Statfs(c.DataDir)` as `s.Bavail * uint64(s.Bsize)` and warn if it is below `uint64(warnFreeBytes)`; a `Statfs` error is one line in `log` and the run continues and WalkDir `backups/` to count `.prev-` files per file
+- [ ] **Step 3: Implement** — For the lock, open `backups/.lock` and call `syscall.Flock(fd, LOCK_EX|LOCK_NB)`; on `EWOULDBLOCK`, return `ErrLocked`. Per-file errors write one line to `log` and do `Errors++`; `ErrLowDisk` does `Skipped++` and adds a warning instead. Warning aggregation after finishing: (1) read free space with `syscall.Statfs(c.DataDir)` as `s.Bavail * uint64(s.Bsize)` and warn if it is below `uint64(warnFreeBytes)` (a `Statfs` error is one line in `log`, and the run continues); (2) WalkDir `backups/` and count `.prev-` files per backup file (`x.jsonl.prev-*` and `x.jsonl.gz.prev-*` both count for `x.jsonl`)
 
 - [ ] **Step 4: Pass + measure on a real Mac**
 
 Run: `go test ./internal/backup/ -v` / Expected: PASS
 Run: `go build -o seance ./cmd/seance && ./seance sync && time ./seance sync` / Expected: second run `Copied=0 Appended≈0`; record the elapsed time in `docs/measurements.md` (spec expects tens of ms)
-Run: `diff <(cd ~/.claude/projects && find . -name '*.jsonl' | sort) <(cd ~/Library/Application\ Support/seance/backups/claude && find . -name '*.jsonl' | sort)` / Expected: no differences
+Run: `diff <(cd ~/.claude/projects && find . -name '*.jsonl' | sort) <(cd ~/Library/Application\ Support/seance/backups/claude && find . \( -name '*.jsonl' -o -name '*.jsonl.gz' \) | sed 's/\.gz$//' | sort)` / Expected: no differences. Record `du -sh` of the source and of `backups/claude` in `docs/measurements.md` as a ratio
 
 - [ ] **Step 5: Commit** — `git add -A && git commit -m "feat: seance sync backup run"`
 
@@ -381,7 +390,7 @@ Based on the spec section 8 schema. Changes: add a `backup_path UNINDEXED` colum
   - `type FileRow struct { BackupPath, SourcePath string }`
 
 Update algorithm:
-1. WalkDir `backups/`, excluding `IsBackupArtifact` and `.lock`. Reparse each file whose current size ≠ `files.parsed_size` (or that has no row)
+1. WalkDir `backups/`, excluding `IsBackupArtifact` and `.lock`. Reparse each file whose current size ≠ `files.parsed_size` (or that has no row). Open `.gz` files through `gzip.NewReader`; their `source_path` is the source path for the backup path without `.gz`. Delete `files` and `fts` rows whose backup path was not seen in this walk (a `.gz` that became a previous generation)
 2. Do not parse `.zst`; set `parse_error='zst'`, and set `session_key` to the key of the `.jsonl` backup with the same name if one exists, otherwise NULL
 3. Session key: if the Claude path is `<proj>/<uuid>/subagents/<f>.jsonl`, `claude-sub:<rel>` (parent `claude:<uuid>`), otherwise `claude:<file name stem>`. Codex is `codex:<NativeID>`, with parent `codex:<ParentID>` if `ParentID` is set
 4. Reparsed files: `DELETE FROM fts WHERE backup_path=?`, then insert Messages and upsert `files`
@@ -399,6 +408,7 @@ func TestUpdate_SourceMissing(t *testing.T)            // delete source → Sour
 func TestUpdate_CodexArchiveMoveNotDeleted(t *testing.T) // backups have both sessions/… and archived_sessions/…, source has only archived → 1 session, SourcePresent=true
 func TestUpdate_CodexThreadsTitle(t *testing.T)        // state_5.sqlite threads.title="스레드 제목" → Title=="스레드 제목"
 func TestUpdate_ZstNotParsed(t *testing.T)             // .zst backup → files.parse_error=="zst", err==nil
+func TestUpdate_GzBackup(t *testing.T)                 // x.jsonl.gz backup → session indexed and searchable, files.source_path ends in x.jsonl; replace it with raw x.jsonl + x.jsonl.gz.prev-* → 1 files row (raw), search still finds it
 func TestUpdate_PaginatedDriftWarning(t *testing.T)    // paginated rollout with 0 response_items + 3 thread_items rows → 1 Warning
 func TestReset_ThenUpdateRebuilds(t *testing.T)        // Update after Reset → same session count
 ```
@@ -475,7 +485,7 @@ Spec section 10. Pin the Task 0 `CODEX_RESTORE` value as `const codexRestoreSupp
   - `func Restore(db *index.DB, c source.Config, key string) (Result, error)`
   - CLI: `seance resume <key>` — source present + cwd exists → `os.Chdir`+`syscall.Exec` (found via `exec.LookPath`); cwd missing → print `ShellLine` + the reason. Source missing → point to `seance restore <key>`. `seance restore <key>` → print the Result
 
-Restore target files: the session's own `Files` + for Claude, the `Files` of its `Children`. For each file: source path exists → `Skipped`. If the main session file exists → `ErrSourcePresent`. Writes follow spec section 10 rule 3 (tmp in the same folder → fsync → `os.Link(tmp, target)` → delete tmp; if Link returns `IsExist`, Skipped). For Codex, only `primary_backup`, to its `source_path`.
+Restore target files: the session's own `Files` + for Claude, the `Files` of its `Children`. For each file: source path exists → `Skipped`. If the main session file exists → `ErrSourcePresent`. Writes follow spec section 10 rule 3 (tmp in the same folder, decompressing through `gzip.NewReader` if the backup ends in `.gz` → fsync → `os.Link(tmp, target)` → delete tmp; if Link returns `IsExist`, Skipped). For Codex, only `primary_backup`, to its `source_path`.
 
 - [ ] **Step 1: Failing tests**
 
@@ -486,6 +496,7 @@ func TestRestore_RefusesWhenPresent(t *testing.T) // source exists → ErrSource
 func TestRestore_SkipsExistingChild(t *testing.T) // main session missing + only one subagent exists → that one Skipped, content unchanged
 func TestRestore_CreatesParentDirs(t *testing.T)  // whole project folder deleted → folder recreated, then restored
 func TestRestore_RaceNoOverwrite(t *testing.T)    // test hook creates the target file right before Link → that file's content kept, Skipped
+func TestRestore_GzBackup(t *testing.T)           // primary backup is x.jsonl.gz → restored file at the source path equals the decompressed bytes, no .gz suffix
 func TestRestore_CodexUnsupported(t *testing.T)   // when codexRestoreSupported==false → ErrUnsupported (if true, this test verifies a successful restore instead)
 ```
 (For `RaceNoOverwrite`, add a package variable `var beforeLink = func(path string) {}` and swap it in the test)
