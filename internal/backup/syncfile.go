@@ -63,7 +63,7 @@ func SyncFile(src, dst string) (Action, error) {
 		return None, err
 	}
 	gz := dst + ".gz"
-	gzFi, gzErr := os.Stat(gz)
+	_, gzErr := os.Stat(gz)
 	if gzErr != nil && !errors.Is(gzErr, os.ErrNotExist) {
 		return None, gzErr
 	}
@@ -85,7 +85,12 @@ func SyncFile(src, dst string) (Action, error) {
 	}
 	if gzErr == nil {
 		// A run stopped between renaming dst into place and removing dst.gz: dst is current.
-		if err := dropGzName(gz, gzFi); err != nil {
+		// No free-space check: linking and removing a name writes no file, and the bytes stay under .gz.prev.
+		if err := linkPrev(gz); err != nil {
+			return None, err
+		}
+		// The only name backup code removes: the bytes live on under the .gz.prev link and dst is current.
+		if err := os.Remove(gz); err != nil {
 			return None, err
 		}
 	}
@@ -145,7 +150,7 @@ func syncGz(sf *os.File, srcSize int64, dst string) (Action, error) {
 		return None, err
 	}
 	if err := afterRename(); err != nil {
-		return None, err
+		return None, fmt.Errorf("after rename %s: %w", dst, err)
 	}
 	// The only name backup code removes: the bytes live on under the .gz.prev link and dst is current.
 	if err := os.Remove(gz); err != nil {
@@ -170,7 +175,7 @@ func gzHeaderComment(path string) string {
 }
 
 // gzComment is the header record for the first size bytes of src.
-func gzComment(src io.ReaderAt, size int64) (string, error) {
+func gzComment(src *os.File, size int64) (string, error) {
 	head, tail, err := edges(src, size)
 	if err != nil {
 		return "", err
@@ -178,46 +183,21 @@ func gzComment(src io.ReaderAt, size int64) (string, error) {
 	return fmt.Sprintf("seance1 size=%d head=%x tail=%x", size, sha256.Sum256(head), sha256.Sum256(tail)), nil
 }
 
-// dropGzName removes the dst.gz name once some dst.gz.prev-* link reaches the same file.
-func dropGzName(gz string, gzFi os.FileInfo) error {
-	ents, err := os.ReadDir(filepath.Dir(gz))
-	if err != nil {
-		return err
-	}
-	linked := false
-	prefix := filepath.Base(gz) + ".prev-"
-	for _, e := range ents {
-		if !strings.HasPrefix(e.Name(), prefix) {
-			continue
-		}
-		if fi, err := os.Stat(filepath.Join(filepath.Dir(gz), e.Name())); err == nil && os.SameFile(fi, gzFi) {
-			linked = true
-			break
-		}
-	}
-	if !linked {
-		if err := linkPrev(gz); err != nil {
-			return err
-		}
-	}
-	return os.Remove(gz)
-}
-
-// edges returns r's [0, min(edgeSize,size)) and [max(0,size-edgeSize), size).
-func edges(r io.ReaderAt, size int64) (head, tail []byte, err error) {
+// edges returns f's [0, min(edgeSize,size)) and [max(0,size-edgeSize), size).
+func edges(f *os.File, size int64) (head, tail []byte, err error) {
 	head = make([]byte, min(edgeSize, size))
-	if _, err = r.ReadAt(head, 0); err != nil {
-		return nil, nil, err
+	if _, err = f.ReadAt(head, 0); err != nil {
+		return nil, nil, fmt.Errorf("read %s: %w", f.Name(), err)
 	}
 	tail = make([]byte, min(edgeSize, size))
-	if _, err = r.ReadAt(tail, size-int64(len(tail))); err != nil {
-		return nil, nil, err
+	if _, err = f.ReadAt(tail, size-int64(len(tail))); err != nil {
+		return nil, nil, fmt.Errorf("read %s: %w", f.Name(), err)
 	}
 	return head, tail, nil
 }
 
 // edgesEqual compares dst's head and tail windows with the same offsets in src.
-func edgesEqual(src io.ReaderAt, dst string, dstSize int64) (bool, error) {
+func edgesEqual(src *os.File, dst string, dstSize int64) (bool, error) {
 	df, err := os.Open(dst)
 	if err != nil {
 		return false, err
@@ -225,7 +205,7 @@ func edgesEqual(src io.ReaderAt, dst string, dstSize int64) (bool, error) {
 	defer df.Close()
 	dh, dt, err := edges(df, dstSize)
 	if err != nil {
-		return false, fmt.Errorf("read %s: %w", dst, err)
+		return false, err
 	}
 	sh, st, err := edges(src, dstSize)
 	if err != nil {
@@ -238,7 +218,7 @@ func edgesEqual(src io.ReaderAt, dst string, dstSize int64) (bool, error) {
 func checkSpace(dst string, size int64) error {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(filepath.Dir(dst), &st); err != nil {
-		return err
+		return fmt.Errorf("statfs %s: %w", filepath.Dir(dst), err)
 	}
 	if st.Bavail*uint64(st.Bsize) < uint64(size)+uint64(minFreeBytes) {
 		return ErrLowDisk
@@ -257,7 +237,27 @@ func generation(sf *os.File, srcSize int64, dst string) error {
 	return fullCopy(sf, srcSize, dst)
 }
 
+// linkPrev keeps path's current file under a .prev name. If an earlier run linked the same
+// file and then failed, that link is reused so a retry doesn't count as another generation.
 func linkPrev(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	prefix := filepath.Base(path) + ".prev-"
+	for _, e := range ents {
+		if !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		if pfi, err := os.Stat(filepath.Join(dir, e.Name())); err == nil && os.SameFile(pfi, fi) {
+			return nil
+		}
+	}
 	now := time.Now()
 	for n := 1; ; n++ {
 		err := os.Link(path, prevName(path, now, n))
@@ -274,7 +274,7 @@ func appendTail(sf *os.File, dstSize, srcSize int64, dst string) error {
 	}
 	defer f.Close()
 	if _, err := io.CopyN(f, io.NewSectionReader(sf, dstSize, srcSize-dstSize), srcSize-dstSize); err != nil {
-		return fmt.Errorf("append %s: %w", dst, err)
+		return fmt.Errorf("append %s to %s: %w", sf.Name(), dst, err)
 	}
 	if err := f.Sync(); err != nil {
 		return err
@@ -284,8 +284,10 @@ func appendTail(sf *os.File, dstSize, srcSize int64, dst string) error {
 
 func fullCopy(sf *os.File, srcSize int64, dst string) error {
 	return writeTmp(dst, func(w io.Writer) error {
-		_, err := io.CopyN(w, io.NewSectionReader(sf, 0, srcSize), srcSize)
-		return err
+		if _, err := io.CopyN(w, io.NewSectionReader(sf, 0, srcSize), srcSize); err != nil {
+			return fmt.Errorf("copy %s: %w", sf.Name(), err)
+		}
+		return nil
 	})
 }
 
@@ -298,7 +300,7 @@ func compressCopy(sf *os.File, srcSize int64, gz string) error {
 		zw := gzip.NewWriter(w)
 		zw.Comment = comment
 		if _, err := io.CopyN(zw, io.NewSectionReader(sf, 0, srcSize), srcSize); err != nil {
-			return err
+			return fmt.Errorf("copy %s: %w", sf.Name(), err)
 		}
 		return zw.Close()
 	})

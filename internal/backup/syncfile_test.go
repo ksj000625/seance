@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -242,6 +243,19 @@ func TestSyncFile_ZstChanged(t *testing.T) {
 	assertPreserved(t, filepath.Dir(dst), old)
 }
 
+func TestSyncFile_ZstGrown(t *testing.T) {
+	// Same head and tail windows, larger size: a raw file would Append, a .zst must not.
+	src, dst := paths(t, "rollout-1.jsonl.zst")
+	old := bytes.Repeat([]byte{0x28, 0xb5, 0x2f, 0xfd}, 2048)
+	write(t, src, old)
+	sync(t, src, dst, Copy)
+	appendTo(t, src, []byte{1, 2, 3})
+	sync(t, src, dst, Generation)
+	assertEqual(t, dst, read(t, src))
+	prev := globN(t, dst+".prev-*", 1)
+	assertEqual(t, prev[0], old)
+}
+
 func TestSyncFile_GenerationNameCollision(t *testing.T) {
 	src, dst := paths(t, "a.jsonl")
 	write(t, src, []byte("one\none\n"))
@@ -363,25 +377,100 @@ func TestSyncFile_ColdResumedInterrupted(t *testing.T) {
 }
 
 func TestSyncFile_BadGzHeader(t *testing.T) {
+	gzipped := func(comment string) []byte {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		zw.Comment = comment
+		if _, err := zw.Write([]byte("a\n")); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	for name, gz := range map[string][]byte{
+		"NoComment":        gzipped(""),
+		"MalformedComment": gzipped("seance1 size=2 head=zz"),
+		"NotGzip":          []byte("not gzip bytes\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			src, dst := paths(t, "a.jsonl")
+			write(t, src, []byte("a\n"))
+			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, dst+".gz", gz)
+			sync(t, src, dst, Generation)
+			assertEqual(t, dst, []byte("a\n"))
+			if exists(dst + ".gz") {
+				t.Fatal("dst.gz name still exists")
+			}
+			prev := globN(t, dst+".gz.prev-*", 1)
+			assertEqual(t, prev[0], gz)
+		})
+	}
+}
+
+func TestSyncFile_BothExistNoPrev(t *testing.T) {
 	src, dst := paths(t, "a.jsonl")
-	write(t, src, []byte("a\n"))
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf) // no header comment
-	if _, err := zw.Write([]byte("a\n")); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
+	write(t, src, []byte("a\nb\n"))
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	write(t, dst+".gz", buf.Bytes())
-	sync(t, src, dst, Generation)
-	assertEqual(t, dst, []byte("a\n"))
+	write(t, dst, []byte("a\nb\n"))
+	oldGz := []byte("old gz bytes")
+	write(t, dst+".gz", oldGz)
+	sync(t, src, dst, None)
+	if exists(dst + ".gz") {
+		t.Fatal("dst.gz name still exists")
+	}
 	prev := globN(t, dst+".gz.prev-*", 1)
-	assertEqual(t, prev[0], buf.Bytes())
-	assertPreserved(t, filepath.Dir(dst), []byte("a\n"))
+	assertEqual(t, prev[0], oldGz)
+}
+
+// TestSyncFile_FailedCopyNoDuplicatePrev makes the full copy fail after the .prev link by
+// occupying the tmp name (opened with O_EXCL), then checks a retry does not link the same file again.
+func TestSyncFile_FailedCopyNoDuplicatePrev(t *testing.T) {
+	tmpOf := func(target string) string { return target + ".tmp-" + strconv.Itoa(os.Getpid()) }
+	t.Run("Raw", func(t *testing.T) {
+		src, dst := paths(t, "a.jsonl")
+		write(t, src, []byte("a\nb\n"))
+		sync(t, src, dst, Copy)
+		write(t, src, []byte("z\n"))
+		write(t, tmpOf(dst), nil)
+		if _, err := SyncFile(src, dst); err == nil {
+			t.Fatal("SyncFile returned nil error with the tmp name taken")
+		}
+		assertEqual(t, dst, []byte("a\nb\n"))
+		if err := os.Remove(tmpOf(dst)); err != nil {
+			t.Fatal(err)
+		}
+		sync(t, src, dst, Generation)
+		assertEqual(t, dst, []byte("z\n"))
+		prev := globN(t, dst+".prev-*", 1)
+		assertEqual(t, prev[0], []byte("a\nb\n"))
+	})
+	t.Run("Gz", func(t *testing.T) {
+		src, dst := paths(t, "a.jsonl")
+		write(t, src, []byte("a\n"))
+		makeCold(t, src)
+		sync(t, src, dst, Compress)
+		oldGz := read(t, dst+".gz")
+		appendTo(t, src, []byte("b\n"))
+		write(t, tmpOf(dst), nil)
+		if _, err := SyncFile(src, dst); err == nil {
+			t.Fatal("SyncFile returned nil error with the tmp name taken")
+		}
+		assertEqual(t, dst+".gz", oldGz)
+		if err := os.Remove(tmpOf(dst)); err != nil {
+			t.Fatal(err)
+		}
+		sync(t, src, dst, Generation)
+		assertEqual(t, dst, []byte("a\nb\n"))
+		prev := globN(t, dst+".gz.prev-*", 1)
+		assertEqual(t, prev[0], oldGz)
+	})
 }
 
 func TestSyncFile_ColdZstNotGzipped(t *testing.T) {
