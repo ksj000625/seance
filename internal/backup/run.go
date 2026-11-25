@@ -9,17 +9,18 @@ import (
 )
 
 // Report summarizes one Run. It is saved as last_sync.json and read by doctor.
+// Skipped counts files left for the next run because of ErrLowDisk; they are not Errors.
 type Report struct {
-	Files, Copied, Appended, Generations, Errors int
-	Warnings                                     []string
-	StartedAt, FinishedAt                        time.Time
+	Files, Copied, Compressed, Appended, Generations, Skipped, Errors int
+	Warnings                                                          []string
+	StartedAt, FinishedAt                                             time.Time
 }
 
 // ErrLocked means another sync holds backups/.lock.
 var ErrLocked = errors.New("another sync is running")
 
-// warnFreeBytes is a variable because Task 3's tests set it: TestRun_FreeSpaceWarning
-// raises it, and the other Run tests set it to 0 so the host's free disk can't change results.
+// warnFreeBytes is a variable because TestMain sets 0 so the host's free disk can't change
+// results, and TestRun_FreeSpaceWarning raises it.
 //
 //lint:ignore U1000 skeleton: used in Task 3
 var warnFreeBytes int64 = 10 << 30

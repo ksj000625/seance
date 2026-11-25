@@ -94,8 +94,8 @@ Two core properties:
 └── logs/sync.log         # launchd stdout/stderr, rotated with a size cap
 ```
 
-- Backups mirror the source's relative path. The path itself is the metadata, so there is no separate metadata JSON (this replaces the draft's "metadata JSON"). The tool version is inside the file (`version`, `cli_version`)
-- Previous generations: stored in the same folder as `<source-filename>.prev-<YYYYMMDDTHHMMSS>`. Scanning and indexing ignore `.prev-*`; they appear only in the raw viewer, as a "previous generations" link
+- Backups mirror the source's relative path. A file whose source had been idle for 7 days when it was first backed up is stored as `<path>.gz` instead (see section 7, "Compression at first copy"); the current backup is `<path>` if it exists, otherwise `<path>.gz`. The path itself is the metadata, so there is no separate metadata JSON (this replaces the draft's "metadata JSON"). The tool version is inside the file (`version`, `cli_version`)
+- Previous generations: stored in the same folder as `<backup-filename>.prev-<YYYYMMDDTHHMMSS>-<n>` (so a compressed one is `<source-filename>.gz.prev-…`). Scanning and indexing ignore `.prev-*`; they appear only in the raw viewer, as a "previous generations" link
 
 ## 6. Components (Go packages)
 
@@ -128,7 +128,15 @@ Dependency direction: `backup` → `source`; `index` → `parse`, `source`; `res
 ```mermaid
 flowchart TD
   S["source src, backup dst"] --> E{"dst exists?"}
-  E -- no --> FULL["full copy<br/>(write to tmp, then rename)"]
+  E -- no --> G{"dst.gz exists?"}
+  G -- no --> SP{"free space after write<br/>&lt; minFreeBytes (1GB)?"}
+  SP -- yes --> SKIP["skip + warning<br/>(retry next sync)"]
+  SP -- no --> COLD{"src idle 7+ days<br/>and not .zst?"}
+  COLD -- yes --> GZ["write dst.gz<br/>(tmp, fsync, rename)"]
+  COLD -- no --> FULL["full copy<br/>(write to tmp, then rename)"]
+  G -- yes --> GM{"src size and first/last 4KB<br/>== gzip header record?"}
+  GM -- yes --> DONE
+  GM -- no --> GZGEN["link dst.gz to dst.gz.prev-time-n,<br/>full copy to dst,<br/>then remove the dst.gz name"]
   E -- yes --> Z{".zst?"}
   Z -- yes --> ZM{"size or first/last 4KB<br/>hash differs?"}
   ZM -- yes --> GEN
@@ -142,14 +150,25 @@ flowchart TD
   GR -- no --> DONE
 ```
 
+- The free-space guard (below) also runs before the GEN and GZGEN full copies; the diagram shows it only on the first-copy branch
 - An append reads src only up to the size measured when it started. If a partially written last line gets copied, the next append continues from there, so the backup ends up byte-identical to the source
 - If an append fails midway (disk full, etc.), dst is not rolled back to its original size — instead, the next run's tail-hash check catches the mismatch and handles it with generation preservation. In other words, no failure ever deletes existing bytes
 - Limitation of the first/last 4KB comparison: if only the middle of the source changes and both ends stay the same, it goes undetected. `shortcut: misses mid-file changes, if phase-1 measurements on the author's machine show append-only being violated, switch to a full-range hash comparison against the backup for files whose size changed`
 - Generation preservation never overwrites: it creates the previous-generation name with `os.Link(dst, dst.prev-<YYYYMMDDTHHMMSS>-<n>)` (if the target exists, link fails → bump n and retry), then writes the new full copy to tmp and renames it to dst. The old content stays alive under the `.prev` name
-- Full copies always go to `dst.tmp-<pid>`, then fsync, then rename
+- Full copies always go to `dst.tmp-<pid>`, then fsync, then rename. The free-space guard applies to every whole-file write (raw copy, `.gz`, and the full copy after generation preservation): if free space would fall below a 1GB floor (`minFreeBytes`) after writing the source's size, the file is skipped and retried on the next sync. The floor is deliberately much lower than the 10GB warning: it exists only to keep seance from filling the disk under the source tools, not to stop backing up new sessions on a merely tight disk. The size check uses the source size even for `.gz` (an upper bound). The guard runs after creating the parent folder and before any link, rename, or temp write, so a skipped file leaves the existing backup exactly as it was. Appends are not guarded: they are small, and refusing one would leave the backup behind for no real saving
+
 - An error on one file is only logged and we move on to the next file. The whole sync fails only when the backup root is not writable
 - Concurrency guard: `flock` on `backups/.lock`. If a launchd run and a manual `seance sync` by the user overlap, the later one exits immediately
-- Previous generations are **never deleted automatically** (designer's call — the "losing past content is failure" principle). Instead, if free space on the volume holding the data folder drops below 10GB (as `df` reports it: APFS purgeable space is not counted, so Finder may show more) or a single file has more than 10 generations (= a sign that append-only is repeatedly being violated), a warning goes to `sync.log` and `seance doctor`. The total size of `backups/` is not a warning (a heavy user's sessions alone can exceed any fixed number); `seance doctor` shows it as information. Backups are stored uncompressed in v1; compressing files that stopped changing is post-v1 work (#20). If the disk fills up and writes fail, existing backups are left untouched and only that file is skipped
+- Previous generations are **never deleted automatically** (designer's call — the "losing past content is failure" principle). Instead, if free space on the volume holding the data folder drops below 10GB (as `df` reports it: APFS purgeable space is not counted, so Finder may show more) or a single file has more than 10 generations (= a sign that append-only is repeatedly being violated), a warning goes to `sync.log` and `seance doctor`. The total size of `backups/` is not a warning (a heavy user's sessions alone can exceed any fixed number); `seance doctor` shows it as information. If the disk fills up and writes fail, existing backups are left untouched and only that file is skipped
+
+### Compression at first copy
+
+Almost all of a heavy user's session bytes belong to sessions that ended long ago, and the first sync copies all of them at once. So when a backup does not exist yet and the source's mtime is more than 7 days old, the backup is written gzip-compressed (`compress/gzip`, standard library) as `dst.gz`. Active files stay raw because append-by-offset needs the backup size to equal the copied source size. `.zst` sources are already compressed and are never gzipped.
+
+- The gzip header's comment records the source size and the SHA-256 of its first and last 4KB (`seance1 size=<n> head=<hex> tail=<hex>`). A later sync compares the source against this record without decompressing; a match means nothing to do. A missing or malformed comment, or a header that fails to read, counts as a mismatch
+- If the source changed (an old session was resumed), the `.gz` becomes a previous generation in this order: `os.Link(dst.gz, dst.gz.prev-<YYYYMMDDTHHMMSS>-<n>)`, then a raw full copy to `dst` (tmp, fsync, rename), and only then the `dst.gz` name is removed. Every step leaves a current backup under a name: if the run stops after the rename, `dst` and `dst.gz` both exist, and `dst` wins. A later sync that finds both removes the `dst.gz` name, after first making sure a `.gz.prev-*` link to the same file exists. This is the only place backup code removes a name, and only once the bytes are reachable under another name. From then on the file follows the raw rules
+- Only the first copy compresses. A raw backup that goes idle later stays raw: converting it would mean deleting the raw file, which the "never delete backup bytes" rule forbids. `shortcut: only files idle at first copy are compressed, convert idle raw backups after verifying the .gz once the engine has proven itself (#20)`
+- Readers (indexer, `show`, the UI's transcript and raw viewer, restore) open every backup through one helper, `source.OpenBackup`, which detects gzip by its magic bytes, so `.gz` and `.gz.prev-*` both read correctly. Every rule that derives something from a backup's name (source path, session key, subagent pattern, matching `.zst` with `.jsonl`) applies to the name without `.gz` (`source.SourceRel`)
 
 ### When the source disappears
 
@@ -161,7 +180,7 @@ With a few thousand files, one sync is one `stat` call per file plus reading onl
 
 ## 8. Indexer
 
-Step 3 of `seance sync`. It walks the backup folder and re-parses only files where **backup file size ≠ size at last indexing**.
+Step 3 of `seance sync`. It walks the backup folder and re-parses only files where **backup file size ≠ size at last indexing**. Backups are read through `source.OpenBackup`. If both `x` and `x.gz` exist, `x.gz` is skipped (`x` is current). Rows (and their search entries) for backup paths not seen in this walk are deleted — this happens when a `.gz` becomes a previous generation — unless the walk reported an error, in which case nothing is deleted that run. A session left with no files is deleted too.
 
 ### state.db schema
 
@@ -250,11 +269,11 @@ For sessions with `history_mode=paginated`, if the rollout has 0 `response_item`
 Rules:
 1. Target = the session's `primary_backup` → its `source_path`. For Claude, subagent files come along too (each to its own source path)
 2. If a file **already exists at the target path, that file is skipped** (there is no overwrite path). If the main session file already exists, exit with "the source is still alive, resume it instead"
-3. Writing: copy to a `.seance-restore-<pid>` temp file in the same folder and fsync → `os.Link(tmp, target)` → delete tmp. `link` fails if the target exists, so even a race between the check and the write cannot overwrite anything
+3. Writing: copy to a `.seance-restore-<pid>` temp file in the same folder (decompressing if the backup is `.gz`) and fsync → `os.Link(tmp, target)` → delete tmp. `link` fails if the target exists, so even a race between the check and the write cannot overwrite anything
 4. Create parent folders if missing (when an entire Claude project folder was deleted)
 5. The restored file's mtime becomes the current time → the Claude 30-day sweep won't immediately delete it again. Evidence measured on the author's machine: sessions whose first `timestamp` is older than 30 days but whose last modification is within 30 days were not deleted → the sweep is based on last modification time, not first-record time
 6. When done, show the resume command
-7. On the next sync the restored file is picked up again as a source, its tail hash matches the existing backup, and backup simply continues
+7. On the next sync the restored file is picked up again as a source, it matches the existing backup (edge hashes for a raw backup, the header record for a `.gz`), and backup simply continues
 
 **Codex constraint**: if `codex delete` also removes the `threads` row in `state_N.sqlite`, putting the rollout back alone may not let `codex resume` find it. This will be measured on the author's machine in build phase 1. If it doesn't work, v1 hides the Codex restore button and offers only the raw viewer (we never write to the Codex `state` DB — the principle of never modifying source tool files).
 
@@ -309,9 +328,9 @@ None.
 
 ## 15. Tests
 
-- `backup`: in a temp folder — new file / append / append after a truncated line / size shrink / head mismatch / tail mismatch / two generation preservations in the same second (name collision) / `.zst` change / archive move / concurrent-run lock / next run after a failed append — in every case, assert that "the existing backup bytes still survive intact somewhere"
+- `backup`: in a temp folder — new file / append / append after a truncated line / size shrink / head mismatch / tail mismatch / two generation preservations in the same second (name collision) / `.zst` change / archive move / concurrent-run lock / next run after a failed append / idle file compressed at first copy / compressed file resumed (including a stop between rename and removing the `.gz` name) / low free space on each whole-file path — in every case, assert that "the existing backup bytes still survive intact somewhere"
 - `parse`: synthetic fixtures (fake data modeled on the real structure; real session transcripts may contain secrets or customer data, so they are never committed to the repo) — truncated last line, 5MB line, unknown type, machine-injected blocks, Codex resume copy files
-- `restore`: refuse when the target exists, refuse under a race (target appears midway), create parent folders
+- `restore`: refuse when the target exists, refuse under a race (target appears midway), create parent folders, restore from a `.gz` backup
 - Corpus regression: a test-only command that runs the parsers over all real files on the developer's machine and prints the "failed line ratio" (data outside the repo, run manually)
 
 ## 16. Build order

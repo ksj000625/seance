@@ -18,7 +18,7 @@ Baseline: [Effective Go](https://go.dev/doc/effective_go) and the [Google Go Sty
 
 These are the design's "counts as failure" rules. Code that touches them needs a test for each case it affects.
 
-1. **Never overwrite, truncate, or delete existing backup bytes.** Previous content survives as a `.prev-<timestamp>-<n>` hard link (`os.Link`, retry with `n+1` on `EEXIST`).
+1. **Never overwrite, truncate, or delete existing backup bytes.** Previous content survives as a `.prev-<timestamp>-<n>` hard link (`os.Link`, retry with `n+1` on `EEXIST`). The only name backup code may remove is a `.gz` backup's, and only after the same file is reachable under a `.gz.prev-*` link and the new raw backup is renamed into place.
 2. **Never modify source-tool files** (`~/.claude`, `~/.codex`). Open Codex SQLite files with `?mode=ro`. The only exception is restore, which may: create missing parent directories, create a temp file in the target directory (always removed afterwards, on success or skip), and link a new file into an empty slot.
 3. **Restore never overwrites.** Write a temp file in the target directory, `fsync`, `os.Link` it into place (`EEXIST` means skip), then remove the temp file in every case.
 4. **A parser failure never stops a backup.** Errors in one file are logged and the loop moves on.
