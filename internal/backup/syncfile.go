@@ -6,7 +6,17 @@
 package backup
 
 import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"time"
 )
 
@@ -27,18 +37,297 @@ var ErrLowDisk = errors.New("not enough free disk space")
 
 // minFreeBytes is the free-space floor for whole-file writes. A variable because TestMain sets 0
 // and TestSyncFile_LowDisk / TestRun_LowDiskSkips raise it.
-//
-//lint:ignore U1000 skeleton: used in Task 2
 var minFreeBytes int64 = 1 << 30
 
-//lint:ignore U1000 skeleton: used in Task 2
 const coldAfter = 7 * 24 * time.Hour
 
-//lint:ignore U1000 skeleton: used in Task 2
 const edgeSize = 4096
 
-// SyncFile brings dst up to date with src. Rules: design doc §7.
-func SyncFile(src, dst string) (Action, error) { return None, errors.New("not implemented (Task 2)") }
+// afterRename runs after the raw copy replacing a dst.gz is renamed into place and before the
+// dst.gz name is removed. TestSyncFile_ColdResumedInterrupted makes it fail.
+var afterRename = func() error { return nil }
 
-//lint:ignore U1000 skeleton: used in Task 2
-func prevName(dst string, now time.Time, n int) string { panic("not implemented (Task 2)") }
+// SyncFile brings dst up to date with src. Rules: design doc §7.
+func SyncFile(src, dst string) (Action, error) {
+	sf, err := os.Open(src)
+	if err != nil {
+		return None, err
+	}
+	defer sf.Close()
+	fi, err := sf.Stat()
+	if err != nil {
+		return None, err
+	}
+	srcSize := fi.Size() // measured once: bytes appended after this wait for the next run
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return None, err
+	}
+	gz := dst + ".gz"
+	gzFi, gzErr := os.Stat(gz)
+	if gzErr != nil && !errors.Is(gzErr, os.ErrNotExist) {
+		return None, gzErr
+	}
+	dstFi, err := os.Stat(dst)
+	if errors.Is(err, os.ErrNotExist) {
+		if gzErr == nil {
+			return syncGz(sf, srcSize, dst)
+		}
+		if err := checkSpace(dst, srcSize); err != nil {
+			return None, err
+		}
+		if !strings.HasSuffix(dst, ".zst") && time.Since(fi.ModTime()) > coldAfter {
+			return result(Compress, compressCopy(sf, srcSize, gz))
+		}
+		return result(Copy, fullCopy(sf, srcSize, dst))
+	}
+	if err != nil {
+		return None, err
+	}
+	if gzErr == nil {
+		// A run stopped between renaming dst into place and removing dst.gz: dst is current.
+		if err := dropGzName(gz, gzFi); err != nil {
+			return None, err
+		}
+	}
+
+	dstSize := dstFi.Size()
+	same := false
+	if strings.HasSuffix(dst, ".zst") {
+		if srcSize == dstSize {
+			if same, err = edgesEqual(sf, dst, dstSize); err != nil {
+				return None, err
+			}
+		}
+		if same {
+			return None, nil
+		}
+		return result(Generation, generation(sf, srcSize, dst))
+	}
+	if srcSize >= dstSize {
+		if same, err = edgesEqual(sf, dst, dstSize); err != nil {
+			return None, err
+		}
+	}
+	switch {
+	case !same:
+		return result(Generation, generation(sf, srcSize, dst))
+	case srcSize > dstSize:
+		return result(Append, appendTail(sf, dstSize, srcSize, dst))
+	}
+	return None, nil
+}
+
+// result reports None for a failed action.
+func result(a Action, err error) (Action, error) {
+	if err != nil {
+		return None, err
+	}
+	return a, nil
+}
+
+// syncGz handles the case where only dst.gz exists.
+func syncGz(sf *os.File, srcSize int64, dst string) (Action, error) {
+	gz := dst + ".gz"
+	want, err := gzComment(sf, srcSize)
+	if err != nil {
+		return None, err
+	}
+	if gzHeaderComment(gz) == want {
+		return None, nil
+	}
+	if err := checkSpace(dst, srcSize); err != nil {
+		return None, err
+	}
+	if err := linkPrev(gz); err != nil {
+		return None, err
+	}
+	if err := fullCopy(sf, srcSize, dst); err != nil {
+		return None, err
+	}
+	if err := afterRename(); err != nil {
+		return None, err
+	}
+	// The only name backup code removes: the bytes live on under the .gz.prev link and dst is current.
+	if err := os.Remove(gz); err != nil {
+		return None, err
+	}
+	return Generation, nil
+}
+
+// gzHeaderComment returns the gzip header comment of path, or "" if it can't be read
+// (a read error counts as a mismatch).
+func gzHeaderComment(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return ""
+	}
+	return zr.Header.Comment
+}
+
+// gzComment is the header record for the first size bytes of src.
+func gzComment(src io.ReaderAt, size int64) (string, error) {
+	head, tail, err := edges(src, size)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("seance1 size=%d head=%x tail=%x", size, sha256.Sum256(head), sha256.Sum256(tail)), nil
+}
+
+// dropGzName removes the dst.gz name once some dst.gz.prev-* link reaches the same file.
+func dropGzName(gz string, gzFi os.FileInfo) error {
+	ents, err := os.ReadDir(filepath.Dir(gz))
+	if err != nil {
+		return err
+	}
+	linked := false
+	prefix := filepath.Base(gz) + ".prev-"
+	for _, e := range ents {
+		if !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(filepath.Dir(gz), e.Name())); err == nil && os.SameFile(fi, gzFi) {
+			linked = true
+			break
+		}
+	}
+	if !linked {
+		if err := linkPrev(gz); err != nil {
+			return err
+		}
+	}
+	return os.Remove(gz)
+}
+
+// edges returns r's [0, min(edgeSize,size)) and [max(0,size-edgeSize), size).
+func edges(r io.ReaderAt, size int64) (head, tail []byte, err error) {
+	head = make([]byte, min(edgeSize, size))
+	if _, err = r.ReadAt(head, 0); err != nil {
+		return nil, nil, err
+	}
+	tail = make([]byte, min(edgeSize, size))
+	if _, err = r.ReadAt(tail, size-int64(len(tail))); err != nil {
+		return nil, nil, err
+	}
+	return head, tail, nil
+}
+
+// edgesEqual compares dst's head and tail windows with the same offsets in src.
+func edgesEqual(src io.ReaderAt, dst string, dstSize int64) (bool, error) {
+	df, err := os.Open(dst)
+	if err != nil {
+		return false, err
+	}
+	defer df.Close()
+	dh, dt, err := edges(df, dstSize)
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", dst, err)
+	}
+	sh, st, err := edges(src, dstSize)
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(dh, sh) && bytes.Equal(dt, st), nil
+}
+
+// checkSpace returns ErrLowDisk if writing size bytes next to dst would leave less than minFreeBytes.
+func checkSpace(dst string, size int64) error {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(filepath.Dir(dst), &st); err != nil {
+		return err
+	}
+	if st.Bavail*uint64(st.Bsize) < uint64(size)+uint64(minFreeBytes) {
+		return ErrLowDisk
+	}
+	return nil
+}
+
+// generation keeps dst under a .prev name, then replaces it with a full copy.
+func generation(sf *os.File, srcSize int64, dst string) error {
+	if err := checkSpace(dst, srcSize); err != nil {
+		return err
+	}
+	if err := linkPrev(dst); err != nil {
+		return err
+	}
+	return fullCopy(sf, srcSize, dst)
+}
+
+func linkPrev(path string) error {
+	now := time.Now()
+	for n := 1; ; n++ {
+		err := os.Link(path, prevName(path, now, n))
+		if !os.IsExist(err) {
+			return err
+		}
+	}
+}
+
+func appendTail(sf *os.File, dstSize, srcSize int64, dst string) error {
+	f, err := os.OpenFile(dst, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := io.CopyN(f, io.NewSectionReader(sf, dstSize, srcSize-dstSize), srcSize-dstSize); err != nil {
+		return fmt.Errorf("append %s: %w", dst, err)
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+func fullCopy(sf *os.File, srcSize int64, dst string) error {
+	return writeTmp(dst, func(w io.Writer) error {
+		_, err := io.CopyN(w, io.NewSectionReader(sf, 0, srcSize), srcSize)
+		return err
+	})
+}
+
+func compressCopy(sf *os.File, srcSize int64, gz string) error {
+	comment, err := gzComment(sf, srcSize)
+	if err != nil {
+		return err
+	}
+	return writeTmp(gz, func(w io.Writer) error {
+		zw := gzip.NewWriter(w)
+		zw.Comment = comment
+		if _, err := io.CopyN(zw, io.NewSectionReader(sf, 0, srcSize), srcSize); err != nil {
+			return err
+		}
+		return zw.Close()
+	})
+}
+
+// writeTmp writes target.tmp-<pid>, fsyncs it, and renames it to target.
+func writeTmp(target string, fill func(io.Writer) error) error {
+	tmp := target + ".tmp-" + strconv.Itoa(os.Getpid())
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	err = fill(f)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, target)
+	}
+	if err != nil {
+		_ = os.Remove(tmp) // best effort: tmp is never a backup
+		return fmt.Errorf("write %s: %w", target, err)
+	}
+	return nil
+}
+
+func prevName(dst string, now time.Time, n int) string {
+	return dst + ".prev-" + now.Format("20060102T150405") + "-" + strconv.Itoa(n)
+}
