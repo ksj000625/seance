@@ -8,11 +8,18 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/ksj000625/seance/internal/source"
 )
 
 const launchdLabel = "local.seance.sync"
+
+// bootout finishes asynchronously, so an immediate bootstrap can fail with EIO; retry briefly.
+const (
+	bootstrapAttempts = 10
+	bootstrapDelay    = 300 * time.Millisecond
+)
 
 func xmlEsc(s string) string {
 	var b bytes.Buffer
@@ -67,6 +74,10 @@ func writeFileAtomic(path string, data []byte) error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
@@ -111,8 +122,22 @@ func runInstall(args []string) int {
 		return 1
 	}
 	_ = exec.Command("launchctl", "bootout", domain()+"/"+launchdLabel).Run() // not loaded yet is fine
-	if out, err := exec.Command("launchctl", "bootstrap", domain(), path).CombinedOutput(); err != nil {
-		fmt.Fprintf(os.Stderr, "install: launchctl bootstrap: %v: %s\n", err, out)
+	var out []byte
+	for i := 1; i <= bootstrapAttempts; i++ {
+		if out, err = exec.Command("launchctl", "bootstrap", domain(), path).CombinedOutput(); err == nil {
+			if i > 1 {
+				fmt.Printf("bootstrap succeeded on attempt %d\n", i)
+			}
+			break
+		}
+		if i < bootstrapAttempts {
+			time.Sleep(bootstrapDelay)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "install: launchctl bootstrap failed after %d attempts: %v: %s\n"+
+			"The plist is at %s but the job is not registered. Run `seance install` again, or `seance uninstall`.\n",
+			bootstrapAttempts, err, out, path)
 		return 1
 	}
 	fmt.Println("installed:", path)
@@ -125,7 +150,13 @@ func runUninstall(args []string) int {
 		fmt.Fprintln(os.Stderr, "uninstall:", err)
 		return 1
 	}
-	_ = exec.Command("launchctl", "bootout", domain()+"/"+launchdLabel).Run() // not loaded is fine
+	if out, err := exec.Command("launchctl", "bootout", domain()+"/"+launchdLabel).CombinedOutput(); err != nil {
+		// Not loaded is fine; any other failure keeps the plist so the job stays removable.
+		if exec.Command("launchctl", "print", domain()+"/"+launchdLabel).Run() == nil {
+			fmt.Fprintf(os.Stderr, "uninstall: launchctl bootout: %v: %s\n", err, out)
+			return 1
+		}
+	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		fmt.Fprintln(os.Stderr, "uninstall:", err)
 		return 1
