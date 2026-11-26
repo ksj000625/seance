@@ -34,7 +34,7 @@ const warnGenerations = 10
 
 // Run backs up every enumerated source file. A failure on one file is logged and counted, not returned.
 func Run(c source.Config, log io.Writer) (Report, error) {
-	r := Report{StartedAt: time.Now()}
+	r := Report{StartedAt: time.Now(), Warnings: []string{}} // non-nil so last_sync.json holds [] not null
 	dir := filepath.Join(c.DataDir, "backups")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return r, fmt.Errorf("create backup dir %s: %w", dir, err)
@@ -101,14 +101,19 @@ func generationWarnings(dir string, log io.Writer) []string {
 	counts := map[string]int{}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			// One unreadable directory must not hide warnings for the rest.
+			fmt.Fprintf(log, "error: scan generations at %s: %v\n", path, err)
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		name := d.Name()
 		if d.IsDir() || name == ".lock" || strings.Contains(name, ".tmp-") {
 			return nil
 		}
-		if i := strings.Index(path, ".prev-"); i >= 0 {
-			counts[strings.TrimSuffix(path[:i], ".gz")]++
+		if i := strings.Index(name, ".prev-"); i >= 0 {
+			counts[filepath.Join(filepath.Dir(path), strings.TrimSuffix(name[:i], ".gz"))]++
 		}
 		return nil
 	})

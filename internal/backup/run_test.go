@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -46,16 +47,13 @@ func TestRun_BacksUpBoth(t *testing.T) {
 	if r.StartedAt.IsZero() || r.FinishedAt.Before(r.StartedAt) {
 		t.Fatalf("bad times: %+v", r)
 	}
-	for _, p := range []string{
-		c.BackupPath(source.Claude, "-Users-me-app/a.jsonl"),
-		c.BackupPath(source.Codex, "sessions/2026/11/12/rollout-x.jsonl"),
+	for p, want := range map[string]string{
+		c.BackupPath(source.Claude, "-Users-me-app/a.jsonl"):              "{\"claude\":1}\n",
+		c.BackupPath(source.Codex, "sessions/2026/11/12/rollout-x.jsonl"): "{\"codex\":1}\n",
 	} {
-		if len(read(t, p)) == 0 {
-			t.Errorf("empty backup %s", p)
+		if got := string(read(t, p)); got != want {
+			t.Errorf("%s = %q, want %q", p, got, want)
 		}
-	}
-	if got := string(read(t, c.BackupPath(source.Claude, "-Users-me-app/a.jsonl"))); got != "{\"claude\":1}\n" {
-		t.Errorf("claude bytes = %q", got)
 	}
 }
 
@@ -137,5 +135,32 @@ func TestRun_LowDiskSkips(t *testing.T) {
 	r, err := Run(runFixture(t), &bytes.Buffer{})
 	if err != nil || r.Skipped != 2 || r.Errors != 0 || len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "2") {
 		t.Fatalf("r=%+v err=%v", r, err)
+	}
+}
+
+func TestRun_GenerationWarningBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		plain, gz int
+		warn      bool
+	}{{10, 0, false}, {6, 5, true}, {0, 11, true}} {
+		c := runFixture(t)
+		dir := filepath.Join(c.DataDir, "backups", "claude", "-Users-me-app")
+		for i := 0; i < tc.plain; i++ {
+			write2(t, filepath.Join(dir, "a.jsonl.prev-20260101T000000-"+strconv.Itoa(i)), "x")
+		}
+		for i := 0; i < tc.gz; i++ {
+			write2(t, filepath.Join(dir, "a.jsonl.gz.prev-20260101T000000-"+strconv.Itoa(i)), "x")
+		}
+		r, err := Run(c, &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.Join(dir, "a.jsonl")
+		if tc.warn && (len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], want+" has")) {
+			t.Errorf("plain=%d gz=%d: warnings = %v", tc.plain, tc.gz, r.Warnings)
+		}
+		if !tc.warn && len(r.Warnings) != 0 {
+			t.Errorf("plain=%d gz=%d: warnings = %v", tc.plain, tc.gz, r.Warnings)
+		}
 	}
 }
