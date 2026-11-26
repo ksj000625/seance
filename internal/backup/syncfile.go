@@ -48,7 +48,7 @@ const edgeSize = 4096
 var afterRename = func() error { return nil }
 
 // afterSrcStat runs once the source size for a write is measured. TestSyncFile_AppendDuringCompressDetected
-// appends to the source there.
+// appends to the source there; TestSyncFile_BackupMtimeIsObservationTime records the time there.
 var afterSrcStat = func() {}
 
 // SyncFile brings dst up to date with src. Rules: design doc §7.
@@ -77,8 +77,8 @@ func SyncFile(src, dst string) (Action, error) {
 	}
 	// Unchanged since the write that stamped the backup: neither file is opened. When both dst and
 	// dst.gz exist, the cleanup below runs first.
-	if dstFi == nil && gzFi != nil && srcUnchangedSince(fi, gzFi.ModTime()) ||
-		dstFi != nil && gzFi == nil && fi.Size() == dstFi.Size() && srcUnchangedSince(fi, dstFi.ModTime()) {
+	if dstFi == nil && gzFi != nil && upToDate(fi, gzFi, t0) ||
+		dstFi != nil && gzFi == nil && fi.Size() == dstFi.Size() && upToDate(fi, dstFi, t0) {
 		return None, nil
 	}
 
@@ -144,11 +144,13 @@ func SyncFile(src, dst string) (Action, error) {
 	return None, nil
 }
 
-// srcUnchangedSince reports whether src's ctime is before t. Without a syscall.Stat_t it reports
-// false, so the caller does the full check.
-func srcUnchangedSince(src os.FileInfo, t time.Time) bool {
+// upToDate reports whether src's ctime is before the backup's mtime (its t0 stamp). A stamp after
+// this run's t0 is not trusted: the wall clock was set back since, and later source writes could
+// look older than it. Without a syscall.Stat_t it reports false. Either false means a full check.
+func upToDate(src, backup os.FileInfo, t0 time.Time) bool {
 	st, ok := src.Sys().(*syscall.Stat_t)
-	return ok && time.Unix(st.Ctimespec.Unix()).Before(t)
+	stamp := backup.ModTime()
+	return ok && !stamp.After(t0) && time.Unix(st.Ctimespec.Unix()).Before(stamp)
 }
 
 // result reports None for a failed action.

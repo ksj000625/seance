@@ -134,10 +134,17 @@ flowchart TD
   SP -- no --> COLD{"src idle 7+ days<br/>and not .zst?"}
   COLD -- yes --> GZ["write dst.gz<br/>(tmp, fsync, rename)"]
   COLD -- no --> FULL["full copy<br/>(write to tmp, then rename)"]
-  G -- yes --> GM{"src size and first/last 4KB<br/>== gzip header record?"}
+  G -- yes --> FG{"src ctime &lt; dst.gz mtime<br/>&lt;= this run's t0?"}
+  FG -- yes --> DONE
+  FG -- no --> GM{"src size and first/last 4KB<br/>== gzip header record?"}
   GM -- yes --> DONE
   GM -- no --> GZGEN["link dst.gz to dst.gz.prev-time-n,<br/>full copy to dst,<br/>then remove the dst.gz name"]
-  E -- yes --> Z{".zst?"}
+  E -- yes --> BOTH{"dst.gz also exists?"}
+  BOTH -- yes --> CLEAN["link dst.gz to dst.gz.prev-time-n<br/>(unless already linked),<br/>then remove the dst.gz name"]
+  CLEAN --> Z
+  BOTH -- no --> FR{"src size == dst size and<br/>src ctime &lt; dst mtime<br/>&lt;= this run's t0?"}
+  FR -- yes --> DONE
+  FR -- no --> Z{".zst?"}
   Z -- yes --> ZM{"size or first/last 4KB<br/>hash differs?"}
   ZM -- yes --> GEN
   ZM -- no --> DONE["nothing to do"]
@@ -154,7 +161,7 @@ flowchart TD
 - An append reads src only up to the size measured when it started. If a partially written last line gets copied, the next append continues from there, so the backup ends up byte-identical to the source
 - If an append fails midway (disk full, etc.), dst is not rolled back to its original size — instead, the next run's tail-hash check catches the mismatch and handles it with generation preservation. In other words, no failure ever deletes existing bytes
 - Limitation of the first/last 4KB comparison: if only the middle of the source changes and both ends stay the same, it goes undetected. `shortcut: misses mid-file changes, if phase-1 measurements on the author's machine show append-only being violated, switch to a full-range hash comparison against the backup for files whose size changed`
-- Unchanged files are skipped with `stat` alone, before the source or the backup is opened. Every write (copy, `.gz`, append, generation) sets the backup's atime and mtime to `t0`, a time taken before the source was stat-ed for that write (whole-file writes stamp the temp file before the rename; an append stamps `dst` after its fsync). So if the source's ctime (status-change time) is strictly before the backup's mtime, the source has not been written since `t0` and the backup already holds its current content. The fast path applies when only `dst` exists with the source's size (raw and `.zst`), or when only `dst.gz` exists (no header read); when both exist, the cleanup below runs first and the full check follows. Anything else falls through to the edge and header comparisons. Stamping `t0` rather than the write's end matters: bytes appended to the source while a copy runs move its ctime past `t0`, so the next run still finds them. The source's ctime is used rather than its mtime because file tools cannot set it back (`touch`, `cp -p`, rsync): a same-size rewrite with a restored mtime is still caught. A metadata-only change (chmod, xattr) also moves ctime and costs one full check. This relies on file times coming from a clock at least as fine as `time.Now()`, which holds on APFS. Backups written before this rule (#28) carry their write's end as mtime, so for them the race stays open until their next write.
+- Unchanged files are skipped with `stat` alone, before the source or the backup is opened. Every write (copy, `.gz`, append, generation) sets the backup's atime and mtime to `t0`, a time taken before the source was stat-ed for that write (whole-file writes stamp the temp file before the rename; an append stamps `dst` after its fsync). So if the source's ctime (status-change time) is strictly before the backup's mtime, the source has not been written since `t0` and the backup already holds its current content. The fast path applies when only `dst` exists with the source's size (raw and `.zst`), or when only `dst.gz` exists (no header read); when both exist, the cleanup below runs first and the full check follows. Anything else falls through to the edge and header comparisons. Stamping `t0` rather than the write's end matters: bytes appended to the source while a copy runs move its ctime past `t0`, so the next run still finds them. The source's ctime is used rather than its mtime because file tools cannot set it back (`touch`, `cp -p`, rsync): a same-size rewrite with a restored mtime is still caught. A metadata-only change (chmod, xattr) also moves ctime and costs one full check. A backup mtime after the current run's `t0` is not trusted and gets the full check: it means the wall clock was set back (before NTP sync at boot, or by hand), and source writes until the clock catches up would otherwise look older than the stamp. The check catches this only on a run made while the clock is behind the stamp; if the clock was set back by less than the sync interval and no run falls in that span, a write in it can still be skipped. This relies on file times coming from a clock at least as fine as `time.Now()`, on both the source volume and the backup volume: a filesystem that stores the `Chtimes` value rounded up would open the same gap. APFS, the default for the data folder, stores nanoseconds. Backups written before this rule (#28) carry their write's end as mtime, so for them the race stays open until their next write.
 - Generation preservation never overwrites: it creates the previous-generation name with `os.Link(dst, dst.prev-<YYYYMMDDTHHMMSS>-<n>)` (if the target exists, link fails → bump n and retry), then writes the new full copy to tmp and renames it to dst. The old content stays alive under the `.prev` name
 - Full copies always go to `dst.tmp-<pid>`, then fsync, then rename. The free-space guard applies to every whole-file write (raw copy, `.gz`, and the full copy after generation preservation): if free space would fall below a 1GB floor (`minFreeBytes`) after writing the source's size, the file is skipped and retried on the next sync. The floor is deliberately much lower than the 10GB warning: it exists only to keep seance from filling the disk under the source tools, not to stop backing up new sessions on a merely tight disk. The size check uses the source size even for `.gz` (an upper bound). The guard runs after creating the parent folder and before any link, rename, or temp write, so a skipped file leaves the existing backup exactly as it was. Appends are not guarded: they are small, and refusing one would leave the backup behind for no real saving
 
@@ -177,7 +184,7 @@ The backup engine does nothing (the backup is kept). The "source deleted" determ
 
 ### Cost
 
-With a few thousand files, one sync is a few `stat` calls per file plus reading only changed files. A no-change sync on the author's machine takes about 80 ms in the foreground and about 0.5 s under background I/O priority (`docs/measurements.md`).
+With a few thousand files, one sync is a few `stat` calls per file plus reading only changed files. A no-change sync on the author's machine takes about 80 ms in the foreground and about 0.3 to 0.5 s under background I/O priority (`docs/measurements.md`).
 
 ## 8. Indexer
 

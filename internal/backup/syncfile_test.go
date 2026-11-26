@@ -612,15 +612,20 @@ func TestSyncFile_BackupMtimeIsObservationTime(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			src, dst := paths(t, "a.jsonl")
 			c.setup(t, src, dst)
+			// mid is taken after the source size is measured and before the backup is written:
+			// the stamp must be t0 (before the source stat), not the write's end.
+			var mid time.Time
+			afterSrcStat = func() { mid = time.Now() }
+			t.Cleanup(func() { afterSrcStat = func() {} })
 			before := time.Now()
 			sync(t, src, dst, c.act)
-			after := time.Now()
+			afterSrcStat = func() {}
 			fi, err := os.Stat(dst + c.backup)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if m := fi.ModTime(); m.Before(before) || m.After(after) {
-				t.Fatalf("backup mtime %v outside the SyncFile call [%v, %v]", m, before, after)
+			if m := fi.ModTime(); m.Before(before) || !m.Before(mid) {
+				t.Fatalf("backup mtime %v not in [SyncFile start %v, source size measured %v)", m, before, mid)
 			}
 			appendTo(t, src, []byte("c\n"))
 			sfi, err := os.Stat(src)
@@ -652,6 +657,39 @@ func TestSyncFile_AppendDuringCompressDetected(t *testing.T) {
 	}
 	sync(t, src, dst, Generation)
 	assertEqual(t, dst, []byte("a\nb\n"))
+}
+
+// TestSyncFile_FutureStampNotTrusted covers a wall clock set back after a write: the backup's
+// stamp is then in the future, and source changes until the clock catches up must still be found.
+func TestSyncFile_FutureStampNotTrusted(t *testing.T) {
+	future := func(t *testing.T, path string) {
+		t.Helper()
+		f := time.Now().Add(time.Hour)
+		if err := os.Chtimes(path, f, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("Raw", func(t *testing.T) {
+		src, dst := paths(t, "a.jsonl")
+		write(t, src, []byte("a\n"))
+		sync(t, src, dst, Copy)
+		future(t, dst)
+		write(t, src, []byte("z\n"))
+		sync(t, src, dst, Generation)
+		assertEqual(t, dst, []byte("z\n"))
+		assertPreserved(t, filepath.Dir(dst), []byte("a\n"))
+	})
+	t.Run("Gz", func(t *testing.T) {
+		src, dst := paths(t, "a.jsonl")
+		write(t, src, []byte("a\n"))
+		makeCold(t, src)
+		sync(t, src, dst, Compress)
+		future(t, dst+".gz")
+		appendTo(t, src, []byte("b\n"))
+		sync(t, src, dst, Generation)
+		assertEqual(t, dst, []byte("a\nb\n"))
+		assertPreserved(t, filepath.Dir(dst), []byte("a\n"))
+	})
 }
 
 func TestSyncFile_SameSizeRewriteDetected(t *testing.T) {
