@@ -54,9 +54,9 @@ var afterSrcStat = func() {}
 // SyncFile brings dst up to date with src. Rules: design doc §7.
 //
 // Every write stamps the backup's atime and mtime with t0, taken before the source is stat-ed,
-// so a source mtime before the backup's mtime means the source is unchanged since that write.
-// shortcut: a same-size rewrite whose mtime is set back before the backup's is missed (no backup
-// bytes are lost), compare the source's ctime too if a source tool is ever seen doing that.
+// so a source ctime before the backup's mtime means the source is unchanged since that write.
+// ctime, not mtime: it can't be set back, so a rewrite with a restored mtime is still caught.
+// A metadata-only change (chmod, xattr) also moves ctime and costs one full check.
 func SyncFile(src, dst string) (Action, error) {
 	t0 := time.Now()
 	fi, err := os.Stat(src)
@@ -77,8 +77,8 @@ func SyncFile(src, dst string) (Action, error) {
 	}
 	// Unchanged since the write that stamped the backup: neither file is opened. When both dst and
 	// dst.gz exist, the cleanup below runs first.
-	if dstFi == nil && gzFi != nil && fi.ModTime().Before(gzFi.ModTime()) ||
-		dstFi != nil && gzFi == nil && fi.Size() == dstFi.Size() && fi.ModTime().Before(dstFi.ModTime()) {
+	if dstFi == nil && gzFi != nil && srcUnchangedSince(fi, gzFi.ModTime()) ||
+		dstFi != nil && gzFi == nil && fi.Size() == dstFi.Size() && srcUnchangedSince(fi, dstFi.ModTime()) {
 		return None, nil
 	}
 
@@ -142,6 +142,13 @@ func SyncFile(src, dst string) (Action, error) {
 		return result(Append, appendTail(sf, dstSize, srcSize, dst, t0))
 	}
 	return None, nil
+}
+
+// srcUnchangedSince reports whether src's ctime is before t. Without a syscall.Stat_t it reports
+// false, so the caller does the full check.
+func srcUnchangedSince(src os.FileInfo, t time.Time) bool {
+	st, ok := src.Sys().(*syscall.Stat_t)
+	return ok && time.Unix(st.Ctimespec.Unix()).Before(t)
 }
 
 // result reports None for a failed action.

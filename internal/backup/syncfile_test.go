@@ -545,14 +545,20 @@ func TestSyncFile_LowDisk(t *testing.T) {
 	assertEqual(t, appDst, []byte("a\nb\n"))
 }
 
-// lockOut makes paths unreadable so any open fails, restoring their permissions at cleanup.
-func lockOut(t *testing.T, paths ...string) {
+// lockOut makes src and its backup unreadable so any open fails, restoring their permissions at cleanup.
+// The chmod moves src's ctime past the backup's t0, so the backup is then stamped as if a run had
+// observed src after the chmod; src's bytes are unchanged, so that is a state SyncFile can produce.
+func lockOut(t *testing.T, src, backup string) {
 	t.Helper()
-	for _, p := range paths {
+	for _, p := range []string{src, backup} {
 		if err := os.Chmod(p, 0); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(p, 0o600) }) // best effort: t.TempDir removal needs it
+	}
+	now := time.Now()
+	if err := os.Chtimes(backup, now, now); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -662,8 +668,9 @@ func TestSyncFile_SameSizeRewriteDetected(t *testing.T) {
 	assertPreserved(t, filepath.Dir(dst), []byte("a\n"))
 }
 
-// TestSyncFile_BackdatedRewriteNotDetected documents the known limit of the mtime fast path (design doc §7).
-func TestSyncFile_BackdatedRewriteNotDetected(t *testing.T) {
+// TestSyncFile_BackdatedRewriteDetected sets the source mtime back after a same-size rewrite:
+// the fast path compares the source's ctime, which can't be set back (design doc §7).
+func TestSyncFile_BackdatedRewriteDetected(t *testing.T) {
 	src, dst := paths(t, "a.jsonl")
 	write(t, src, []byte("a\n"))
 	sync(t, src, dst, Copy)
@@ -676,6 +683,7 @@ func TestSyncFile_BackdatedRewriteNotDetected(t *testing.T) {
 	if err := os.Chtimes(src, earlier, earlier); err != nil {
 		t.Fatal(err)
 	}
-	sync(t, src, dst, None)
-	assertEqual(t, dst, []byte("a\n"))
+	sync(t, src, dst, Generation)
+	assertEqual(t, dst, []byte("z\n"))
+	assertPreserved(t, filepath.Dir(dst), []byte("a\n"))
 }
