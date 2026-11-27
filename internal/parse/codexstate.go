@@ -1,6 +1,13 @@
 package parse
 
-import "errors"
+import (
+	"database/sql"
+	"path/filepath"
+	"regexp"
+	"strconv"
+
+	_ "modernc.org/sqlite"
+)
 
 // Thread is a row of the threads table in Codex state_N.sqlite. Opened read-only (?mode=ro) only.
 type Thread struct {
@@ -9,10 +16,76 @@ type Thread struct {
 
 // CodexThreads reads the threads table from the highest-numbered state_N.sqlite. Missing or unreadable DBs yield an empty map.
 func CodexThreads(codexRoot string) (map[string]Thread, error) {
-	return nil, errors.New("not implemented (Task 6)")
+	out := map[string]Thread{}
+	_ = withCodexDB(codexRoot, "state", func(db *sql.DB) error {
+		rows, err := db.Query(`SELECT id, title, first_user_message, cwd, rollout_path FROM threads`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		got := map[string]Thread{}
+		for rows.Next() {
+			var id string
+			var title, first, cwd, path sql.NullString
+			if err := rows.Scan(&id, &title, &first, &cwd, &path); err != nil {
+				return err
+			}
+			got[id] = Thread{ID: id, Title: title.String, FirstUserMessage: first.String, CWD: cwd.String, RolloutPath: path.String}
+		}
+		if rows.Err() == nil {
+			out = got
+		}
+		return rows.Err()
+	})
+	return out, nil
 }
 
 // CodexHistoryItems counts thread_items per thread in thread_history_N.sqlite, for source-of-truth drift detection.
 func CodexHistoryItems(codexRoot string) (map[string]int, error) {
-	return nil, errors.New("not implemented (Task 6)")
+	out := map[string]int{}
+	_ = withCodexDB(codexRoot, "thread_history", func(db *sql.DB) error {
+		rows, err := db.Query(`SELECT thread_id, COUNT(*) FROM thread_items GROUP BY thread_id`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		got := map[string]int{}
+		for rows.Next() {
+			var id sql.NullString
+			var n int
+			if err := rows.Scan(&id, &n); err != nil {
+				return err
+			}
+			got[id.String] = n
+		}
+		if rows.Err() == nil {
+			out = got
+		}
+		return rows.Err()
+	})
+	return out, nil
+}
+
+// withCodexDB opens <prefix>_N.sqlite with the largest N read-only and runs fn.
+// A missing DB is not an error; callers fall back to an empty result on any error.
+func withCodexDB(root, prefix string, fn func(*sql.DB) error) error {
+	files, _ := filepath.Glob(filepath.Join(root, prefix+"_*.sqlite"))
+	re := regexp.MustCompile(`^` + prefix + `_(\d+)\.sqlite$`)
+	best, bestN := "", -1
+	for _, f := range files {
+		if m := re.FindStringSubmatch(filepath.Base(f)); m != nil {
+			if n, _ := strconv.Atoi(m[1]); n > bestN {
+				best, bestN = f, n
+			}
+		}
+	}
+	if best == "" {
+		return nil
+	}
+	db, err := sql.Open("sqlite", "file:"+best+"?mode=ro")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return fn(db)
 }
