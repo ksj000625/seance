@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mustParse(t *testing.T, name string) Session {
@@ -34,7 +35,7 @@ func TestClaude_Basic(t *testing.T) {
 	if s.StartedAt != "2026-01-02T01:00:00Z" || s.LastActivity != "2026-01-02T01:03:00Z" {
 		t.Errorf("times = %q, %q", s.StartedAt, s.LastActivity)
 	}
-	if len(s.Messages) != 2 || s.Messages[0].Role != "user" || s.Messages[1].Text != "좋습니다" {
+	if len(s.Messages) != 2 || s.Messages[0].Role != "user" || s.Messages[0].Text != "백업 엔진 오프셋 처리 설계해줘" || s.Messages[0].Time != "2026-01-02T01:02:03Z" || s.Messages[1].Text != "좋습니다" {
 		t.Errorf("Messages = %+v", s.Messages)
 	}
 	if s.BadLines != 1 {
@@ -53,8 +54,20 @@ func TestClaude_HugeAndBrokenLines(t *testing.T) {
 	if s.BadLines != 2 {
 		t.Errorf("BadLines = %d", s.BadLines)
 	}
-	if n := len(s.Messages); n != 2 || s.Messages[1].Text != "still here" {
+	if n := len(s.Messages); n != 2 || len(s.Messages[0].Text) != 5<<20 || s.Messages[1].Text != "still here" {
 		t.Errorf("Messages = %d", n)
+	}
+}
+
+func TestClaude_MalformedBlockKeepsText(t *testing.T) {
+	in := `{"type":"assistant","message":{"content":[null,5,{"type":"text","text":"kept"}]}}` + "\n" +
+		`{"type":"user","message":{"content":"no trailing newline"}}`
+	s, err := Claude(strings.NewReader(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Messages) != 2 || s.Messages[0].Text != "kept" || s.Messages[1].Text != "no trailing newline" {
+		t.Errorf("Messages = %+v", s.Messages)
 	}
 }
 
@@ -72,7 +85,14 @@ func TestTitle(t *testing.T) {
 }
 
 func TestFallbackTitle(t *testing.T) {
-	t.Setenv("TZ", "Asia/Seoul")
+	// time.Local is read once per process, so TZ via t.Setenv breaks if another test formats local time first.
+	loc, err := time.LoadLocation("Asia/Seoul")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Local
+	time.Local = loc
+	t.Cleanup(func() { time.Local = old })
 	if got := FallbackTitle("2026-11-16T05:03:00Z"); got != "Session 2026-11-16 14:03" {
 		t.Errorf("got %q", got)
 	}

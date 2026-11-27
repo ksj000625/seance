@@ -52,7 +52,8 @@ func TestCorpusClaude(t *testing.T) {
 	}
 }
 
-// firstUserPrefix returns up to 30 runes of the first user text, ignoring isMeta.
+// firstUserPrefix returns up to 30 runes of the first non-empty user text (isMeta included).
+// It logs session text: for local manual runs only, never in CI.
 func firstUserPrefix(r *os.File) string {
 	prefix := "(none)"
 	_, _ = eachLine(r, func(line []byte) bool {

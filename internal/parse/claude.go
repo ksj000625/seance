@@ -6,6 +6,7 @@ import (
 	"strings"
 )
 
+// claudeLine: a wrong type in these fields makes the line bad; unexpected content shapes are ignored.
 type claudeLine struct {
 	Type      string `json:"type"`
 	IsMeta    bool   `json:"isMeta"`
@@ -79,16 +80,18 @@ func claudeText(raw json.RawMessage) string {
 	if json.Unmarshal(raw, &str) == nil {
 		return str
 	}
-	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(raw, &blocks) != nil {
+	var elems []json.RawMessage
+	if json.Unmarshal(raw, &elems) != nil {
 		return ""
 	}
 	var parts []string
-	for _, b := range blocks {
-		if b.Type == "text" {
+	for _, e := range elems {
+		// One malformed block must not drop the turn's other text blocks.
+		var b struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(e, &b) == nil && b.Type == "text" {
 			parts = append(parts, b.Text)
 		}
 	}
