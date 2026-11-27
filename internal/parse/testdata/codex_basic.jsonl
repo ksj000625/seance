@@ -1,0 +1,6 @@
+{"timestamp":"2026-01-02T01:00:01Z","type":"session_meta","payload":{"id":"T1","session_id":"T1","timestamp":"2026-01-02T01:00:00Z","cwd":"/Users/me/app","history_mode":"paginated"}}
+{"timestamp":"2026-01-02T01:00:02Z","type":"turn_context","payload":{"cwd":"/Users/me/app"}}
+{"timestamp":"2026-01-02T01:00:03Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/Users/me/app</cwd>\n</environment_context>"},{"type":"input_text","text":"로그인 버그 고쳐줘"}]}}
+{"timestamp":"2026-01-02T01:00:04Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"수정했습니다"}]}}
+{"timestamp":"2026-01-02T01:00:05Z","type":"event_msg","payload":{"type":"task_complete"}}
+{"type":"future_thing"}

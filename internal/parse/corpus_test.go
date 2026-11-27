@@ -6,11 +6,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
 
 var corpusDir = flag.String("corpus", "", "directory of real Claude sessions to regress against (read only)")
+
+var codexDir = flag.String("codex", "", "Codex root (e.g. ~/.codex) to regress against (read only)")
 
 func TestCorpusClaude(t *testing.T) {
 	if *corpusDir == "" {
@@ -47,6 +50,9 @@ func TestCorpusClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("files=%d badLines=%d fallback=%d (%.1f%%)", files, bad, fallback, 100*float64(fallback)/float64(max(files, 1)))
+	if bad != 0 {
+		t.Errorf("badLines = %d, want 0", bad)
+	}
 	for p, n := range prefixes {
 		t.Logf("fallback prefix %q: %d", p, n)
 	}
@@ -71,4 +77,62 @@ func firstUserPrefix(r *os.File) string {
 		return true
 	})
 	return prefix
+}
+
+var leadingTag = regexp.MustCompile(`^<([A-Za-z0-9_ \-]{1,40})[ >]`)
+
+func TestCorpusCodex(t *testing.T) {
+	if *codexDir == "" {
+		t.Skip("no -codex flag")
+	}
+	var paths []string
+	for _, pat := range []string{"sessions/*/*/*/rollout-*.jsonl", "sessions/*/rollout-*.jsonl", "archived_sessions/rollout-*.jsonl"} {
+		m, _ := filepath.Glob(filepath.Join(*codexDir, pat))
+		paths = append(paths, m...)
+	}
+	var files, bad, fallback int
+	tags := map[string]int{}
+	for _, p := range paths {
+		f, err := os.Open(p)
+		if err != nil {
+			t.Errorf("open: %v", err)
+			continue
+		}
+		s, err := Codex(f)
+		f.Close()
+		if err != nil {
+			t.Errorf("parse error in a file: %v", err)
+			continue
+		}
+		files++
+		bad += s.BadLines
+		if s.Title == FallbackTitle(s.StartedAt) {
+			fallback++
+		}
+		for _, m := range s.Messages {
+			if m.Role == "user" {
+				// Tag names only, never session text.
+				if g := leadingTag.FindStringSubmatch(strings.TrimSpace(m.Text)); g != nil {
+					tags[g[1]]++
+				}
+				break
+			}
+		}
+	}
+	t.Logf("files=%d badLines=%d fallback=%d (%.1f%%)", files, bad, fallback, 100*float64(fallback)/float64(max(files, 1)))
+	if bad != 0 {
+		t.Errorf("badLines = %d, want 0", bad)
+	}
+	for tag, n := range tags {
+		t.Logf("leading tag %q: %d", tag, n)
+	}
+	threads, err := CodexThreads(*codexDir)
+	if err != nil {
+		t.Error(err)
+	}
+	items, err := CodexHistoryItems(*codexDir)
+	if err != nil {
+		t.Error(err)
+	}
+	t.Logf("threads rows=%d, thread_items threads=%d", len(threads), len(items))
 }
