@@ -4,26 +4,33 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/ksj000625/seance/internal/backup"
+	"github.com/ksj000625/seance/internal/index"
 	"github.com/ksj000625/seance/internal/source"
 )
 
 const maxLogBytes = 10 << 20
 
-func runSync(args []string) int {
+// loadConfig reads config.json, falling back to the current environment before `seance install`.
+func loadConfig() (source.Config, error) {
 	def, err := source.DefaultConfig()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "sync:", err)
-		return 1
+		return source.Config{}, err
 	}
 	c, err := source.LoadConfig(def.DataDir)
 	if errors.Is(err, os.ErrNotExist) {
-		c, err = def, nil
+		return def, nil
 	}
+	return c, err
+}
+
+func runSync(args []string) int {
+	c, err := loadConfig()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sync:", err)
 		return 1
@@ -39,7 +46,6 @@ func runSync(args []string) int {
 		fmt.Fprintln(os.Stderr, "sync:", err)
 		return 1
 	}
-	// Index update is added in Task 7.
 	if err := saveReport(c.DataDir, r); err != nil {
 		fmt.Fprintln(os.Stderr, "sync:", err)
 		return 1
@@ -50,7 +56,36 @@ func runSync(args []string) int {
 	fmt.Printf("sync: files=%d copied=%d compressed=%d appended=%d generations=%d skipped=%d errors=%d in %s\n",
 		r.Files, r.Copied, r.Compressed, r.Appended, r.Generations, r.Skipped, r.Errors,
 		r.FinishedAt.Sub(r.StartedAt).Round(time.Millisecond))
+	// The backup succeeded; a broken index must not turn that into a failed sync.
+	if err := indexBackups(c, false, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "index:", err)
+	}
 	return 0
+}
+
+// indexBackups updates state.db from the backups, emptying it first when reset is set.
+// Per-file failures go to log; the summary and warnings go to out.
+func indexBackups(c source.Config, reset bool, out, log io.Writer) error {
+	start := time.Now()
+	db, err := index.Open(filepath.Join(c.DataDir, "state.db"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if reset {
+		if err := db.Reset(); err != nil {
+			return err
+		}
+	}
+	r, err := db.Update(c, log)
+	if err != nil {
+		return err
+	}
+	for _, w := range r.Warnings {
+		fmt.Fprintln(out, "warning:", w)
+	}
+	fmt.Fprintf(out, "index: parsed=%d failed=%d in %s\n", r.Parsed, r.Failed, time.Since(start).Round(time.Millisecond))
+	return nil
 }
 
 // rotateLog renames path to path+".1" when it exceeds maxLogBytes, replacing an old ".1".
@@ -90,4 +125,15 @@ func saveReport(dataDir string, r backup.Report) error {
 	return nil
 }
 
-func runReindex(args []string) int { return notImplemented("Task 7") }
+func runReindex(args []string) int {
+	c, err := loadConfig()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "reindex:", err)
+		return 1
+	}
+	if err := indexBackups(c, true, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "reindex:", err)
+		return 1
+	}
+	return 0
+}

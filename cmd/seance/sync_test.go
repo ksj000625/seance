@@ -1,0 +1,62 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ksj000625/seance/internal/source"
+)
+
+// homeConfig points HOME and the source roots at a temp dir and returns the resulting config.
+func homeConfig(t *testing.T) source.Config {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude"))
+	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
+	c, err := source.DefaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestRunSync_IndexFailureKeepsExitZero(t *testing.T) {
+	c := homeConfig(t)
+	// A directory where state.db should be makes index.Open fail.
+	if err := os.MkdirAll(filepath.Join(c.DataDir, "state.db"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code := runSync(nil); code != 0 {
+		t.Errorf("runSync = %d, want 0", code)
+	}
+	if _, err := os.Stat(filepath.Join(c.DataDir, "last_sync.json")); err != nil {
+		t.Errorf("last_sync.json: %v", err)
+	}
+	if code := runReindex(nil); code != 1 {
+		t.Errorf("runReindex = %d, want 1", code)
+	}
+}
+
+func TestIndexBackups(t *testing.T) {
+	c := homeConfig(t)
+	rel := "-Users-me-app/11111111-1111-4111-8111-111111111111.jsonl"
+	p := c.BackupPath(source.Claude, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"user","sessionId":"11111111-1111-4111-8111-111111111111","message":{"content":"hi"}}` + "\n"
+	if err := os.WriteFile(p, []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, log bytes.Buffer
+	if err := indexBackups(c, true, &out, &log); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.String(), "index: parsed=1 failed=0 in ") {
+		t.Errorf("stdout = %q", out.String())
+	}
+}
