@@ -1,0 +1,6 @@
+{"type":"user","isMeta":true,"sessionId":"sess-1","timestamp":"2026-01-02T01:00:00Z","message":{"role":"user","content":"meta text injected by the tool"}}
+{"type":"user","sessionId":"sess-1","timestamp":"2026-01-02T01:01:00Z","message":{"role":"user","content":"<command-name>/clear</command-name>"}}
+{"type":"user","sessionId":"sess-1","cwd":"/Users/me/work/tool/call","timestamp":"2026-01-02T01:02:03Z","message":{"role":"user","content":"백업 엔진 오프셋 처리 설계해줘"}}
+{"type":"assistant","sessionId":"sess-1","timestamp":"2026-01-02T01:02:30Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"좋습니다"},{"type":"tool_use","id":"t1","name":"Read","input":{}}]}}
+{"type":"user","sessionId":"sess-1","timestamp":"2026-01-02T01:03:00Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}
+{"type":"assist
