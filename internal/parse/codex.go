@@ -56,6 +56,9 @@ func Codex(r io.Reader) (Session, error) {
 		}
 		switch l.Type {
 		case "session_meta":
+			if s.NativeID != "" {
+				return true // only the first session_meta describes this rollout
+			}
 			p := l.Payload
 			s.NativeID, s.ParentID, s.CWD, s.StartedAt, s.HistoryMode = p.ID, p.ParentThreadID, p.CWD, p.Timestamp, p.HistoryMode
 		case "response_item":

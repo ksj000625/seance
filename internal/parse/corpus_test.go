@@ -50,6 +50,9 @@ func TestCorpusClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("files=%d badLines=%d fallback=%d (%.1f%%)", files, bad, fallback, 100*float64(fallback)/float64(max(files, 1)))
+	if bad != 0 {
+		t.Errorf("badLines = %d, want 0", bad)
+	}
 	for p, n := range prefixes {
 		t.Logf("fallback prefix %q: %d", p, n)
 	}
@@ -117,6 +120,9 @@ func TestCorpusCodex(t *testing.T) {
 		}
 	}
 	t.Logf("files=%d badLines=%d fallback=%d (%.1f%%)", files, bad, fallback, 100*float64(fallback)/float64(max(files, 1)))
+	if bad != 0 {
+		t.Errorf("badLines = %d, want 0", bad)
+	}
 	for tag, n := range tags {
 		t.Logf("leading tag %q: %d", tag, n)
 	}

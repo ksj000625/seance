@@ -2,6 +2,8 @@ package parse
 
 import (
 	"database/sql"
+	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -69,20 +71,23 @@ func CodexHistoryItems(codexRoot string) (map[string]int, error) {
 // withCodexDB opens <prefix>_N.sqlite with the largest N read-only and runs fn.
 // A missing DB is not an error; callers fall back to an empty result on any error.
 func withCodexDB(root, prefix string, fn func(*sql.DB) error) error {
-	files, _ := filepath.Glob(filepath.Join(root, prefix+"_*.sqlite"))
+	// ReadDir, not Glob: root may contain glob metacharacters.
+	entries, _ := os.ReadDir(root)
 	re := regexp.MustCompile(`^` + prefix + `_(\d+)\.sqlite$`)
 	best, bestN := "", -1
-	for _, f := range files {
-		if m := re.FindStringSubmatch(filepath.Base(f)); m != nil {
+	for _, e := range entries {
+		if m := re.FindStringSubmatch(e.Name()); m != nil {
 			if n, _ := strconv.Atoi(m[1]); n > bestN {
-				best, bestN = f, n
+				best, bestN = filepath.Join(root, e.Name()), n
 			}
 		}
 	}
 	if best == "" {
 		return nil
 	}
-	db, err := sql.Open("sqlite", "file:"+best+"?mode=ro")
+	// Escape the path so ?, # and % in it cannot truncate it or drop mode=ro.
+	dsn := (&url.URL{Scheme: "file", Path: best, RawQuery: "mode=ro"}).String()
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return err
 	}

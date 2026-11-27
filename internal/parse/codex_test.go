@@ -2,6 +2,7 @@ package parse
 
 import (
 	"database/sql"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,7 +71,8 @@ func TestCodex_MalformedElementKeepsText(t *testing.T) {
 
 func mkDB(t *testing.T, path string, stmts ...string) {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	// URI form: a plain name loses everything after a '?' in the path.
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: path}).String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +85,18 @@ func mkDB(t *testing.T, path string, stmts ...string) {
 }
 
 const threadsDDL = `CREATE TABLE threads (id TEXT, title TEXT, first_user_message TEXT, cwd TEXT, rollout_path TEXT)`
+
+func TestCodex_FirstMetaWins(t *testing.T) {
+	in := `{"type":"session_meta","payload":{"id":"P","cwd":"/Users/me/app","timestamp":"2026-01-02T01:00:00Z"}}` + "\n" +
+		`{"type":"session_meta","payload":{"id":"C"}}` + "\n"
+	s, err := Codex(strings.NewReader(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.NativeID != "P" || s.CWD != "/Users/me/app" || s.StartedAt != "2026-01-02T01:00:00Z" {
+		t.Errorf("got %+v", s)
+	}
+}
 
 func TestCodexThreads(t *testing.T) {
 	dir := t.TempDir()
@@ -107,6 +121,17 @@ func TestCodexThreads(t *testing.T) {
 	got, err = CodexThreads(t.TempDir())
 	if err != nil || len(got) != 0 {
 		t.Errorf("empty dir: %v, %v", got, err)
+	}
+	// Path characters that are special in URIs or globs must not truncate the path or drop mode=ro.
+	for _, name := range []string{"a b", "q?x", "h#x", "p%41x", "br[1]"} {
+		dir := filepath.Join(t.TempDir(), name)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mkDB(t, filepath.Join(dir, "state_1.sqlite"), threadsDDL, `INSERT INTO threads VALUES ('S','','','','')`)
+		if got, _ := CodexThreads(dir); got["S"].ID != "S" {
+			t.Errorf("dir %q: %+v", name, got)
+		}
 	}
 	// Schema without the expected table falls back to empty.
 	dir = t.TempDir()
