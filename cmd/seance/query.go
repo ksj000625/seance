@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/ksj000625/seance/internal/index"
@@ -99,7 +100,7 @@ func runSearch(args []string) int {
 	}
 	for _, h := range hits {
 		fmt.Println(sessionLine(h.Session))
-		fmt.Println("    " + h.Snippet)
+		fmt.Println("    " + strings.Join(strings.Fields(h.Snippet), " "))
 	}
 	return 0
 }

@@ -101,48 +101,98 @@ func (db *DB) List(f ListFilter) ([]SessionRow, error) {
 // Search runs a full-text query. Queries shorter than three runes fall back to LIKE.
 // Subagent matches count for their parent session. limit <= 0 means no limit.
 func (db *DB) Search(q string, limit int) ([]Hit, error) {
+	q = strings.ReplaceAll(q, "\x00", "") // NUL breaks FTS syntax and makes LIKE match everything
 	n := len([]rune(q))
 	if n == 0 {
 		return nil, nil
 	}
-	// e is the session a hit belongs to: the parent when it exists, else the matching session itself.
-	const join = ` FROM fts JOIN sessions s ON s.session_key = fts.session_key
+	if limit <= 0 {
+		limit = -1
+	}
+	// Step 1 picks one best row per session in SQL; step 2 reads text only for those rows.
+	// Rows are first reduced per raw session without any join (cheap), then lifted: ek is the
+	// session a hit belongs to, the parent when it exists, else the matching session itself.
+	const lift = ` FROM m JOIN sessions s ON s.session_key = m.sk
 		JOIN sessions e ON e.session_key = COALESCE((SELECT session_key FROM sessions WHERE session_key = s.parent_key), s.session_key)`
+	match := `"` + strings.ReplaceAll(q, `"`, `""`) + `"`
 	var rows *sql.Rows
 	var err error
 	if n >= 3 {
-		rows, err = db.Query(`SELECT `+cols("e.")+`, snippet(fts, 0, '[', ']', '…', 12)`+join+
-			` WHERE fts MATCH ? ORDER BY bm25(fts), e.last_activity DESC`, `"`+strings.ReplaceAll(q, `"`, `""`)+`"`)
+		// bm25 cannot run inside an aggregate, so rank rows in r first, then take min() per session;
+		// SQLite's bare-column rule makes rid follow the row that holds the minimum.
+		rows, err = db.Query(`WITH r AS MATERIALIZED (SELECT rowid rid, session_key sk, bm25(fts) b FROM fts WHERE fts MATCH ?),
+			m AS (SELECT rid, sk, min(b) b FROM r GROUP BY sk)
+			SELECT m.rid, e.session_key ek, min(m.b)`+lift+
+			` GROUP BY ek ORDER BY min(m.b), e.last_activity DESC, ek LIMIT ?`, match, limit)
 	} else {
-		rows, err = db.Query(`SELECT `+cols("e.")+`, fts.text`+join+
-			` WHERE fts.text LIKE '%'||?||'%' ESCAPE '\' ORDER BY e.last_activity DESC`, likeEscape(q))
+		rows, err = db.Query(`WITH m AS (SELECT rowid rid, session_key sk FROM fts WHERE text LIKE '%'||?||'%' ESCAPE '\' GROUP BY session_key)
+			SELECT m.rid, e.session_key ek, 0`+lift+
+			` GROUP BY ek ORDER BY e.last_activity DESC, ek LIMIT ?`, likeEscape(q), limit)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("search %q: %w", q, err)
 	}
-	defer rows.Close()
-	var hits []Hit
-	seen := map[string]bool{}
+	type pick struct {
+		rid int64
+		ek  string
+	}
+	var picks []pick
 	for rows.Next() {
-		var text string
-		s, err := scanSession(rows, &text)
-		if err != nil {
+		var p pick
+		var rank float64
+		if err := rows.Scan(&p.rid, &p.ek, &rank); err != nil {
+			rows.Close()
 			return nil, fmt.Errorf("search %q: %w", q, err)
 		}
-		if seen[s.Key] {
-			continue
+		picks = append(picks, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("search %q: %w", q, err)
+	}
+	if len(picks) == 0 {
+		return nil, nil
+	}
+	ids, args := make([]string, len(picks)), make([]any, 0, len(picks)+1)
+	if n >= 3 {
+		args = append(args, match)
+	}
+	for i, p := range picks {
+		ids[i] = "?"
+		args = append(args, p.rid)
+	}
+	in := ` rowid IN (` + strings.Join(ids, ",") + `)`
+	expr, where := `text`, ` WHERE`+in
+	if n >= 3 {
+		expr, where = `snippet(fts, 0, '[', ']', '…', 12)`, ` WHERE fts MATCH ? AND`+in
+	}
+	srows, err := db.Query(`SELECT rowid, `+expr+` FROM fts`+where, args...)
+	if err != nil {
+		return nil, fmt.Errorf("search %q: %w", q, err)
+	}
+	defer srows.Close()
+	snips := map[int64]string{}
+	for srows.Next() {
+		var id int64
+		var text string
+		if err := srows.Scan(&id, &text); err != nil {
+			return nil, fmt.Errorf("search %q: %w", q, err)
 		}
-		seen[s.Key] = true
 		if n < 3 {
 			text = cut(text, q)
 		}
-		hits = append(hits, Hit{s, text})
-		if limit > 0 && len(hits) == limit {
-			break
-		}
+		snips[id] = text
 	}
-	if err := rows.Err(); err != nil {
+	if err := srows.Err(); err != nil {
 		return nil, fmt.Errorf("search %q: %w", q, err)
+	}
+	hits := make([]Hit, 0, len(picks))
+	for _, p := range picks {
+		s, err := db.Session(p.ek)
+		if err != nil {
+			return nil, fmt.Errorf("search %q: %w", q, err)
+		}
+		hits = append(hits, Hit{s, snips[p.rid]})
 	}
 	return hits, nil
 }
@@ -188,6 +238,11 @@ func (db *DB) Resolve(prefix string) (SessionRow, error) {
 	case len(ss) == 0:
 		return SessionRow{}, ErrNotFound
 	case len(ss) > 1:
+		for _, c := range ss { // an exact native id wins over longer ids that share it as a prefix
+			if c.NativeID == prefix {
+				return c, nil
+			}
+		}
 		return SessionRow{}, &AmbiguousError{ss}
 	}
 	return ss[0], nil
@@ -236,7 +291,7 @@ func (db *DB) Files(key string) ([]FileRow, error) {
 func WriteTranscript(c source.Config, s SessionRow, w io.Writer) error {
 	r, err := source.OpenBackup(filepath.Join(c.DataDir, "backups", filepath.FromSlash(s.PrimaryBackup)))
 	if err != nil {
-		return fmt.Errorf("show %s: %w", s.NativeID, err)
+		return err
 	}
 	defer r.Close()
 	parser := parse.Claude
@@ -245,7 +300,7 @@ func WriteTranscript(c source.Config, s SessionRow, w io.Writer) error {
 	}
 	ps, err := parser(r)
 	if err != nil {
-		return fmt.Errorf("show %s: %w", s.NativeID, err)
+		return err
 	}
 	for _, m := range ps.Messages {
 		if _, err := fmt.Fprintf(w, "[%s] %s\n%s\n", m.Role, m.Time, m.Text); err != nil {

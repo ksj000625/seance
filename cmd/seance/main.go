@@ -26,7 +26,7 @@ const usage = `usage: seance <command> [args]
   uninstall   unregister launchd job (backups are kept)
   sync        scan → back up → index
   reindex     rebuild the index from backups
-  list        list sessions [--project path] [--deleted] [--harness claude|codex]
+  list        list sessions [--project path] [--deleted] [--harness claude|codex] [--subagents]
   search      full-text search <query>
   show        print transcript <key>
   resume      continue a session where it was <key>

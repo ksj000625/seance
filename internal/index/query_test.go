@@ -108,7 +108,7 @@ func TestSearch_LikeWildcardsAreLiteral(t *testing.T) {
 
 func TestSearch_SpecialChars(t *testing.T) {
 	_, db := fixture(t)
-	for _, q := range []string{`"`, `a*`, `-x`, `foo:bar`, `AND`, `(`, `"quoted" OR (x`, `NEAR(a b)`} {
+	for _, q := range []string{`"`, `a*`, `-x`, `foo:bar`, `AND`, `(`, `"quoted" OR (x`, `NEAR(a b)`, `ab"cd`, `foo"`, `"foo`} {
 		if _, err := db.Search(q, 10); err != nil {
 			t.Errorf("%q: %v", q, err)
 		}
@@ -130,9 +130,16 @@ func TestSearch_OneHitPerSessionAndLimit(t *testing.T) {
 	if err != nil || len(hits) != 1 {
 		t.Fatalf("hits %d, err %v", len(hits), err)
 	}
-	hits, _ = db.Search("20", 1) // LIKE path; limit applies after grouping
-	if len(hits) > 1 {
-		t.Errorf("limit ignored: %d", len(hits))
+	for _, q := range []string{"e", "o"} { // LIKE path; two sessions match, limit applies after grouping
+		if all, _ := db.Search(q, 10); len(all) < 2 {
+			t.Fatalf("%q: fixture should match two sessions, got %d", q, len(all))
+		}
+		if hits, _ := db.Search(q, 1); len(hits) != 1 {
+			t.Errorf("%q: limit 1 gave %d hits", q, len(hits))
+		}
+	}
+	if hits, _ := db.Search("words", 1); len(hits) != 1 {
+		t.Errorf("fts limit 1 gave %d hits", len(hits))
 	}
 }
 
@@ -184,5 +191,38 @@ func TestResolve(t *testing.T) {
 	}
 	if fs, err := db.Files("claude:" + uuid1); err != nil || len(fs) != 1 {
 		t.Errorf("files %v, %v", fs, err)
+	}
+}
+
+func TestSearch_NUL(t *testing.T) {
+	_, db := fixture(t)
+	for q, want := range map[string]int{"x\x00y": 0, "\x00": 0, "\x00\x00": 0, "pl\x00ain": 1, "백\x00업": 1} {
+		hits, err := db.Search(q, 10)
+		if err != nil || len(hits) != want {
+			t.Errorf("%q: %d hits (want %d), err %v", q, len(hits), want, err)
+		}
+	}
+}
+
+func TestSearch_Bm25Order(t *testing.T) {
+	c, db := setup(t)
+	// The newer session mentions the word once, the older one many times: bm25 puts the older one first.
+	putBackup(t, c, source.Claude, proj+"/"+uuid1+".jsonl", claudeAt(uuid1, "/Users/me/app", "2026-03-01T00:00:00Z", "needle in a long haystack of other unrelated filler words here"))
+	putBackup(t, c, source.Claude, proj+"/"+uuid2+".jsonl", claudeAt(uuid2, "/Users/me/app", "2026-01-01T00:00:00Z", "needle needle needle needle"))
+	update(t, c, db)
+	hits, err := db.Search("needle", 10)
+	if err != nil || len(hits) != 2 || hits[0].Session.NativeID != uuid2 {
+		t.Fatalf("hits %+v, err %v", hits, err)
+	}
+}
+
+func TestResolve_ExactBeatsLongerCandidate(t *testing.T) {
+	c, db := setup(t)
+	short, long := "abcdef01", "abcdef01-extra"
+	putBackup(t, c, source.Claude, proj+"/"+short+".jsonl", claudeAt(short, "/Users/me/app", "2026-04-01T00:00:00Z", "one"))
+	putBackup(t, c, source.Claude, proj+"/"+long+".jsonl", claudeAt(long, "/Users/me/app", "2026-04-02T00:00:00Z", "two"))
+	update(t, c, db)
+	if s, err := db.Resolve(short); err != nil || s.NativeID != short {
+		t.Errorf("got %+v, err %v", s, err)
 	}
 }
