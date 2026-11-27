@@ -582,4 +582,12 @@ func TestUpdate_SymlinkedBackupRoot(t *testing.T) {
 	if s := session(t, db, "claude:"+uuid1); s.PrimaryBackup != "claude/"+rel {
 		t.Errorf("%+v", s)
 	}
+	// Target gone (unmounted volume): keep the rows instead of treating the harness as empty.
+	if err := os.Rename(real, real+"-away"); err != nil {
+		t.Fatal(err)
+	}
+	update(t, c, db)
+	if s := session(t, db, "claude:"+uuid1); s.PrimaryBackup != "claude/"+rel {
+		t.Errorf("after dangling link: %+v", s)
+	}
 }
