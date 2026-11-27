@@ -31,7 +31,9 @@ CREATE TABLE IF NOT EXISTS files (
   source_path   TEXT NOT NULL,
   session_key   TEXT,
   parsed_size   INTEGER NOT NULL,
-  parse_error   TEXT
+  parse_error   TEXT,
+  fts_lo        INTEGER,           -- first and last fts rowid of this file's rows, NULL if none
+  fts_hi        INTEGER
 );
 CREATE INDEX IF NOT EXISTS files_session_key ON files(session_key);
 CREATE TABLE IF NOT EXISTS sessions (

@@ -71,7 +71,7 @@ func (db *DB) Update(c source.Config, log io.Writer) (UpdateReport, error) {
 		if isZst {
 			zst = append(zst, f)
 		}
-		o, known := old[f.path]
+		o, known := old[f.path] // snapshot only decides what to reparse; storeFile rereads the row
 		if known && o.size == f.size {
 			continue
 		}
@@ -80,16 +80,22 @@ func (db *DB) Update(c source.Config, log io.Writer) (UpdateReport, error) {
 		var key, perr string
 		if isZst {
 			perr = "zst" // shortcut: .zst is not parsed, decompress it once compressed rollouts show up (design §8)
-		} else if s, perr = parseBackup(f.abs, f.harness); perr != "" {
+		} else if s, err = parseBackup(f.abs, f.harness); errors.Is(err, errNoSessionID) {
+			perr = err.Error()
 			r.Failed++
-			fmt.Fprintf(log, "index: %s: %s\n", f.path, perr)
+			fmt.Fprintf(log, "index: %s: %v\n", f.path, err)
+		} else if err != nil {
+			// Open or read failed (EIO, permissions, vanished): keep the old row and retry next run.
+			r.Failed++
+			fmt.Fprintf(log, "index: %s: %v\n", f.path, err)
+			continue
 		} else {
 			r.Parsed++
 			key, _, _ = sessionKey(f.harness, f.srel, s)
 			parsed[f.path] = s
 			changed[key] = true
 		}
-		if err := db.storeFile(c, f, known, key, perr, s.Messages); err != nil {
+		if err := db.storeFile(c, f, key, perr, s.Messages); err != nil {
 			return r, err
 		}
 	}
@@ -112,8 +118,15 @@ func (db *DB) Update(c source.Config, log io.Writer) (UpdateReport, error) {
 	threads, _ := parse.CodexThreads(c.Root(source.Codex)) // never fails; an unreadable DB yields an empty map
 	delete(changed, "")
 	for key := range changed {
-		if err := db.refreshSession(c, key, parsed, threads, !walkFailed, log); err != nil {
+		if err := db.refreshSession(c, key, parsed, threads, log); err != nil {
 			return r, err
+		}
+	}
+	if !walkFailed {
+		// Also catches sessions whose deletion an earlier run with a walk error deferred.
+		if _, err := db.Exec(`DELETE FROM sessions WHERE session_key NOT IN
+			(SELECT session_key FROM files WHERE session_key IS NOT NULL AND parse_error IS NULL)`); err != nil {
+			return r, fmt.Errorf("delete orphan sessions: %w", err)
 		}
 	}
 	if err := db.refreshSourcePresent(c); err != nil {
@@ -129,12 +142,18 @@ func walkBackups(c source.Config, log io.Writer) ([]backupFile, bool) {
 	var out []backupFile
 	failed := false
 	for _, h := range []source.Harness{source.Claude, source.Codex} {
-		root := filepath.Join(c.DataDir, "backups", string(h))
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		// WalkDir Lstats the root, so a symlinked root would look empty and every row would be deleted.
+		root, err := filepath.EvalSymlinks(filepath.Join(c.DataDir, "backups", string(h)))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // harness never backed up
+		}
+		if err != nil {
+			failed = true
+			fmt.Fprintf(log, "index: resolve backup root: %v\n", err)
+			continue
+		}
+		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
-				if path == root && errors.Is(err, fs.ErrNotExist) {
-					return nil // harness never backed up
-				}
 				failed = true
 				fmt.Fprintf(log, "index: walk %s: %v\n", path, err)
 				if d != nil && d.IsDir() {
@@ -174,25 +193,29 @@ func walkBackups(c source.Config, log io.Writer) ([]backupFile, bool) {
 	return out, failed
 }
 
-// parseBackup parses one backup. perr is the files.parse_error value, empty on success.
-func parseBackup(abs string, h source.Harness) (s parse.Session, perr string) {
+// errNoSessionID is the one parse failure recorded in files.parse_error: rereading the same bytes gives the same result.
+var errNoSessionID = errors.New("no session id")
+
+// parseBackup parses one backup. Any error other than errNoSessionID comes from opening or reading the file.
+func parseBackup(abs string, h source.Harness) (parse.Session, error) {
 	rc, err := source.OpenBackup(abs)
 	if err != nil {
-		return s, err.Error()
+		return parse.Session{}, err
 	}
 	defer rc.Close()
+	var s parse.Session
 	if h == source.Claude {
 		s, err = parse.Claude(rc)
 	} else {
 		s, err = parse.Codex(rc)
 	}
 	if err != nil {
-		return s, err.Error()
+		return s, err
 	}
 	if s.NativeID == "" {
-		return s, "no session id"
+		return s, errNoSessionID
 	}
-	return s, ""
+	return s, nil
 }
 
 // sessionKey derives the session key, parent key, and native id from a backup's source-relative path.
@@ -219,18 +242,33 @@ func nullable(s string) any {
 	return s
 }
 
+// deleteFTS removes path's search rows, located by the rowid range in its files row. It must run
+// inside the write transaction, so a concurrent Update's rows for the same path are never missed.
+func deleteFTS(tx *sql.Tx, path string) error {
+	var lo, hi sql.NullInt64
+	err := tx.QueryRow(`SELECT fts_lo, fts_hi FROM files WHERE backup_path=?`, path).Scan(&lo, &hi)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !lo.Valid {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// The range avoids a full fts scan; the path condition keeps other files' rows safe.
+	_, err = tx.Exec(`DELETE FROM fts WHERE rowid BETWEEN ? AND ? AND backup_path=?`, lo, hi, path)
+	return err
+}
+
 // storeFile replaces one backup's search rows and files row in a single transaction.
-func (db *DB) storeFile(c source.Config, f backupFile, known bool, key, perr string, msgs []parse.Message) error {
+func (db *DB) storeFile(c source.Config, f backupFile, key, perr string, msgs []parse.Message) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("store %s: %w", f.path, err)
 	}
 	defer tx.Rollback() // no-op after Commit
-	if known {
-		if _, err := tx.Exec(`DELETE FROM fts WHERE backup_path=?`, f.path); err != nil {
-			return fmt.Errorf("store %s: %w", f.path, err)
-		}
+	if err := deleteFTS(tx, f.path); err != nil {
+		return fmt.Errorf("store %s: %w", f.path, err)
 	}
+	var lo, hi any
 	if key != "" {
 		ins, err := tx.Prepare(`INSERT INTO fts(text, session_key, role, backup_path) VALUES (?, ?, ?, ?)`)
 		if err != nil {
@@ -238,17 +276,27 @@ func (db *DB) storeFile(c source.Config, f backupFile, known bool, key, perr str
 		}
 		defer ins.Close()
 		for _, m := range msgs {
-			if _, err := ins.Exec(m.Text, key, m.Role, f.path); err != nil {
+			res, err := ins.Exec(m.Text, key, m.Role, f.path)
+			if err != nil {
 				return fmt.Errorf("store %s: %w", f.path, err)
 			}
+			id, err := res.LastInsertId()
+			if err != nil {
+				return fmt.Errorf("store %s: %w", f.path, err)
+			}
+			if lo == nil {
+				lo = id
+			}
+			hi = id
 		}
 	}
 	src := filepath.Join(c.Root(f.harness), filepath.FromSlash(f.srel))
-	if _, err := tx.Exec(`INSERT INTO files(backup_path, harness, source_path, session_key, parsed_size, parse_error)
-		VALUES (?, ?, ?, ?, ?, ?)
+	if _, err := tx.Exec(`INSERT INTO files(backup_path, harness, source_path, session_key, parsed_size, parse_error, fts_lo, fts_hi)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(backup_path) DO UPDATE SET harness=excluded.harness, source_path=excluded.source_path,
-		session_key=excluded.session_key, parsed_size=excluded.parsed_size, parse_error=excluded.parse_error`,
-		f.path, string(f.harness), src, nullable(key), f.size, nullable(perr)); err != nil {
+		session_key=excluded.session_key, parsed_size=excluded.parsed_size, parse_error=excluded.parse_error,
+		fts_lo=excluded.fts_lo, fts_hi=excluded.fts_hi`,
+		f.path, string(f.harness), src, nullable(key), f.size, nullable(perr), lo, hi); err != nil {
 		return fmt.Errorf("store %s: %w", f.path, err)
 	}
 	return tx.Commit()
@@ -260,10 +308,11 @@ func (db *DB) deleteFile(path string) error {
 		return fmt.Errorf("delete %s: %w", path, err)
 	}
 	defer tx.Rollback() // no-op after Commit
-	for _, q := range []string{`DELETE FROM fts WHERE backup_path=?`, `DELETE FROM files WHERE backup_path=?`} {
-		if _, err := tx.Exec(q, path); err != nil {
-			return fmt.Errorf("delete %s: %w", path, err)
-		}
+	if err := deleteFTS(tx, path); err != nil {
+		return fmt.Errorf("delete %s: %w", path, err)
+	}
+	if _, err := tx.Exec(`DELETE FROM files WHERE backup_path=?`, path); err != nil {
+		return fmt.Errorf("delete %s: %w", path, err)
 	}
 	return tx.Commit()
 }
@@ -309,7 +358,8 @@ func (db *DB) linkZst(zst []backupFile, changed map[string]bool) error {
 }
 
 // refreshSession recomputes one sessions row from all parsed files of key.
-func (db *DB) refreshSession(c source.Config, key string, parsed map[string]parse.Session, threads map[string]parse.Thread, mayDelete bool, log io.Writer) error {
+// A key with no parsed file left is removed by Update's orphan cleanup instead.
+func (db *DB) refreshSession(c source.Config, key string, parsed map[string]parse.Session, threads map[string]parse.Thread, log io.Writer) error {
 	type cand struct {
 		path, src string
 		harness   source.Harness
@@ -335,12 +385,6 @@ func (db *DB) refreshSession(c source.Config, key string, parsed map[string]pars
 		return fmt.Errorf("refresh %s: %w", key, err)
 	}
 	if len(cands) == 0 {
-		if !mayDelete {
-			return nil
-		}
-		if _, err := db.Exec(`DELETE FROM sessions WHERE session_key=?`, key); err != nil {
-			return fmt.Errorf("delete session %s: %w", key, err)
-		}
 		return nil
 	}
 
@@ -349,9 +393,9 @@ func (db *DB) refreshSession(c source.Config, key string, parsed map[string]pars
 	for _, cd := range cands {
 		s, ok := parsed[cd.path]
 		if !ok {
-			var perr string
-			if s, perr = parseBackup(filepath.Join(c.DataDir, "backups", filepath.FromSlash(cd.path)), cd.harness); perr != "" {
-				fmt.Fprintf(log, "index: %s: %s\n", cd.path, perr)
+			var err error
+			if s, err = parseBackup(filepath.Join(c.DataDir, "backups", filepath.FromSlash(cd.path)), cd.harness); err != nil {
+				fmt.Fprintf(log, "index: %s: %v\n", cd.path, err)
 				continue
 			}
 		}
@@ -446,7 +490,7 @@ func (db *DB) refreshSourcePresent(c source.Config) error {
 	if err != nil {
 		return fmt.Errorf("read source paths: %w", err)
 	}
-	was, now := map[string]bool{}, map[string]bool{}
+	was, now, unknown := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for rows.Next() {
 		var key, h, src string
 		var present bool
@@ -460,9 +504,13 @@ func (db *DB) refreshSourcePresent(c source.Config) error {
 		}
 		now[key] = false
 		for _, p := range sourceCandidates(c, source.Harness(h), src) {
-			if _, err := os.Stat(p); err == nil {
+			_, err := os.Stat(p)
+			if err == nil {
 				now[key] = true
 				break
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				unknown[key] = true // e.g. permission denied: cannot tell, so leave the state as is
 			}
 		}
 	}
@@ -472,7 +520,7 @@ func (db *DB) refreshSourcePresent(c source.Config) error {
 	}
 	stamp := time.Now().UTC().Format(time.RFC3339)
 	for key, present := range now {
-		if present == was[key] {
+		if present == was[key] || !present && unknown[key] {
 			continue
 		}
 		var since any

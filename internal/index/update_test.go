@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"database/sql"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -433,5 +434,152 @@ func TestReset_ThenUpdateRebuilds(t *testing.T) {
 	}
 	if after := count(t, db, `SELECT count(*) FROM sessions`); after != before || before != 3 {
 		t.Errorf("sessions before=%d after=%d", before, after)
+	}
+}
+
+func TestUpdate_ConcurrentNoDuplicateRows(t *testing.T) {
+	c, db := setup(t)
+	db2, err := Open(filepath.Join(c.DataDir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	const n = 200
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("%08d-1111-4111-8111-111111111111", i)
+		putBackup(t, c, source.Claude, proj+"/"+id+".jsonl", claudeJSONL(id, "concurrent"))
+	}
+	errs := make(chan error, 2)
+	start := make(chan struct{})
+	for _, d := range []*DB{db, db2} {
+		go func(d *DB) {
+			<-start
+			_, err := d.Update(c, io.Discard)
+			errs <- err
+		}(d)
+	}
+	close(start)
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := count(t, db, `SELECT count(*) FROM fts`); got != 2*n {
+		t.Errorf("fts rows = %d, want %d", got, 2*n)
+	}
+}
+
+func TestUpdate_ReadErrorKeepsRow(t *testing.T) {
+	c, db := setup(t)
+	rel := proj + "/" + uuid1 + ".jsonl"
+	putBackup(t, c, source.Claude, rel, claudeJSONL(uuid1, "first"))
+	update(t, c, db)
+	p := c.BackupPath(source.Claude, rel)
+	write(t, p, claudeJSONL(uuid1, "first")+claudeJSONL(uuid1, "grown"))
+	if err := os.Chmod(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(p, 0o644) })
+	if r := update(t, c, db); r.Failed != 1 {
+		t.Errorf("Failed = %d", r.Failed)
+	}
+	var key sql.NullString
+	var size int64
+	if err := db.QueryRow(`SELECT session_key, parsed_size FROM files`).Scan(&key, &size); err != nil {
+		t.Fatal(err)
+	}
+	if key.String != "claude:"+uuid1 || size != int64(len(claudeJSONL(uuid1, "first"))) {
+		t.Errorf("files row changed: key=%v size=%d", key, size)
+	}
+	session(t, db, "claude:"+uuid1) // still there
+	os.Chmod(p, 0o644)
+	if r := update(t, c, db); r.Parsed != 1 {
+		t.Errorf("retry Parsed = %d", r.Parsed)
+	}
+}
+
+func TestUpdate_StatErrorKeepsSourcePresent(t *testing.T) {
+	c, db := setup(t)
+	rel := proj + "/" + uuid1 + ".jsonl"
+	putBackup(t, c, source.Claude, rel, claudeJSONL(uuid1, "hello"))
+	putSource(t, c, source.Claude, rel)
+	update(t, c, db)
+	dir := filepath.Join(c.ClaudeRoot, proj)
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	update(t, c, db)
+	if s := session(t, db, "claude:"+uuid1); !s.SourcePresent || s.MissingSince != "" {
+		t.Errorf("%+v", s)
+	}
+}
+
+func TestUpdate_ParseErrorFileNotPrimary(t *testing.T) {
+	c, db := setup(t)
+	putBackup(t, c, source.Codex, codexA, codexJSONL("T1", "", true))
+	// Readable as JSONL and with more messages, but marked parse_error='zst': must never be primary.
+	putBackup(t, c, source.Codex, codexB+".zst", codexJSONL("T1", "", true)+codexJSONL("T1", "", true)[strings.Index(codexJSONL("T1", "", true), "\n")+1:])
+	update(t, c, db)
+	if s := session(t, db, "codex:T1"); s.PrimaryBackup != "codex/"+codexA {
+		t.Errorf("PrimaryBackup = %q", s.PrimaryBackup)
+	}
+}
+
+func TestUpdate_UnchangedSiblingStillCounts(t *testing.T) {
+	c, db := setup(t)
+	item := `{"timestamp":"2026-01-02T01:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"reply"}]}}` + "\n"
+	putBackup(t, c, source.Codex, codexA, codexJSONL("T1", "", true))
+	putBackup(t, c, source.Codex, codexB, codexJSONL("T1", "", true)+item+item)
+	update(t, c, db)
+	if s := session(t, db, "codex:T1"); s.PrimaryBackup != "codex/"+codexB {
+		t.Fatalf("PrimaryBackup = %q", s.PrimaryBackup)
+	}
+	// Only A changes; B (more messages) is not reparsed but must still be considered.
+	write(t, c.BackupPath(source.Codex, codexA), codexJSONL("T1", "", true)+item)
+	update(t, c, db)
+	if s := session(t, db, "codex:T1"); s.PrimaryBackup != "codex/"+codexB {
+		t.Errorf("PrimaryBackup = %q", s.PrimaryBackup)
+	}
+}
+
+func TestUpdate_WalkErrorKeepsEmptiedSession(t *testing.T) {
+	c, db := setup(t)
+	a := "-Users-me-a/" + uuid1 + ".jsonl"
+	b := "-Users-me-b/" + uuid2 + ".jsonl"
+	putBackup(t, c, source.Claude, a, claudeJSONL(uuid1, "a"))
+	putBackup(t, c, source.Claude, b, claudeJSONL(uuid2, "b"))
+	update(t, c, db)
+	// a's backup now has no session id, so its session has no parsed file left.
+	write(t, c.BackupPath(source.Claude, a), "broken\nstill broken\n")
+	locked := filepath.Dir(c.BackupPath(source.Claude, b))
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	update(t, c, db)
+	session(t, db, "claude:"+uuid1) // not deleted while the walk is incomplete
+	os.Chmod(locked, 0o755)
+	update(t, c, db)
+	if n := count(t, db, `SELECT count(*) FROM sessions WHERE session_key=?`, "claude:"+uuid1); n != 0 {
+		t.Errorf("session after clean walk = %d", n)
+	}
+}
+
+func TestUpdate_SymlinkedBackupRoot(t *testing.T) {
+	c, db := setup(t)
+	rel := proj + "/" + uuid1 + ".jsonl"
+	putBackup(t, c, source.Claude, rel, claudeJSONL(uuid1, "linked"))
+	real := filepath.Join(t.TempDir(), "claude-backups")
+	link := filepath.Join(c.DataDir, "backups", "claude")
+	if err := os.Rename(link, real); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	update(t, c, db)
+	if s := session(t, db, "claude:"+uuid1); s.PrimaryBackup != "claude/"+rel {
+		t.Errorf("%+v", s)
 	}
 }
