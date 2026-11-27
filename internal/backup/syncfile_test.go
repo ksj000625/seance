@@ -396,11 +396,12 @@ func TestSyncFile_BadGzHeader(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			src, dst := paths(t, "a.jsonl")
-			write(t, src, []byte("a\n"))
 			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			write(t, dst+".gz", gz)
+			// The source is written after the hand-made .gz so its newer mtime sends the run past the fast path.
+			write(t, src, []byte("a\n"))
 			sync(t, src, dst, Generation)
 			assertEqual(t, dst, []byte("a\n"))
 			if exists(dst + ".gz") {
@@ -542,4 +543,185 @@ func TestSyncFile_LowDisk(t *testing.T) {
 
 	sync(t, appSrc, appDst, Append)
 	assertEqual(t, appDst, []byte("a\nb\n"))
+}
+
+// lockOut makes src and its backup unreadable so any open fails, restoring their permissions at cleanup.
+// The chmod moves src's ctime past the backup's t0, so the backup is then stamped as if a run had
+// observed src after the chmod; src's bytes are unchanged, so that is a state SyncFile can produce.
+func lockOut(t *testing.T, src, backup string) {
+	t.Helper()
+	for _, p := range []string{src, backup} {
+		if err := os.Chmod(p, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(p, 0o600) }) // best effort: t.TempDir removal needs it
+	}
+	now := time.Now()
+	if err := os.Chtimes(backup, now, now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSyncFile_UnchangedRawSkipsReads(t *testing.T) {
+	src, dst := paths(t, "a.jsonl")
+	write(t, src, []byte("a\n"))
+	sync(t, src, dst, Copy)
+	lockOut(t, src, dst)
+	sync(t, src, dst, None)
+}
+
+func TestSyncFile_UnchangedGzSkipsReads(t *testing.T) {
+	src, dst := paths(t, "a.jsonl")
+	write(t, src, []byte("a\n"))
+	makeCold(t, src)
+	sync(t, src, dst, Compress)
+	lockOut(t, src, dst+".gz")
+	sync(t, src, dst, None)
+}
+
+func TestSyncFile_BackupMtimeIsObservationTime(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		setup    func(t *testing.T, src, dst string) // prepares src (and dst) so the next sync does act
+		act      Action
+		backup   string // suffix of the current backup after act
+		detected Action // what the sync after one more source append does
+	}{
+		{"Copy", func(t *testing.T, src, dst string) { write(t, src, []byte("a\n")) }, Copy, "", Append},
+		{"Append", func(t *testing.T, src, dst string) {
+			write(t, src, []byte("a\n"))
+			sync(t, src, dst, Copy)
+			appendTo(t, src, []byte("b\n"))
+		}, Append, "", Append},
+		{"Compress", func(t *testing.T, src, dst string) {
+			write(t, src, []byte("a\n"))
+			makeCold(t, src)
+		}, Compress, ".gz", Generation},
+		{"Generation", func(t *testing.T, src, dst string) {
+			write(t, src, []byte("a\nb\n"))
+			sync(t, src, dst, Copy)
+			write(t, src, []byte("z\n"))
+		}, Generation, "", Append},
+		{"GzGeneration", func(t *testing.T, src, dst string) {
+			write(t, src, []byte("a\n"))
+			makeCold(t, src)
+			sync(t, src, dst, Compress)
+			appendTo(t, src, []byte("b\n"))
+		}, Generation, "", Append},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			src, dst := paths(t, "a.jsonl")
+			c.setup(t, src, dst)
+			// mid is taken after the source size is measured and before the backup is written:
+			// the stamp must be t0 (before the source stat), not the write's end.
+			var mid time.Time
+			afterSrcStat = func() { mid = time.Now() }
+			t.Cleanup(func() { afterSrcStat = func() {} })
+			before := time.Now()
+			sync(t, src, dst, c.act)
+			afterSrcStat = func() {}
+			fi, err := os.Stat(dst + c.backup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m := fi.ModTime(); m.Before(before) || !m.Before(mid) {
+				t.Fatalf("backup mtime %v not in [SyncFile start %v, source size measured %v)", m, before, mid)
+			}
+			appendTo(t, src, []byte("c\n"))
+			sfi, err := os.Stat(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !fi.ModTime().Before(sfi.ModTime()) {
+				t.Fatalf("backup mtime %v not before the later source write %v", fi.ModTime(), sfi.ModTime())
+			}
+			sync(t, src, dst, c.detected)
+			assertEqual(t, dst, read(t, src))
+		})
+	}
+}
+
+// TestSyncFile_AppendDuringCompressDetected appends to the source after its size is measured,
+// while the .gz is being written. The .gz fast path has no size check, so only the t0 stamp
+// (before the source stat, not the write's end) lets the next run see the appended bytes.
+func TestSyncFile_AppendDuringCompressDetected(t *testing.T) {
+	src, dst := paths(t, "a.jsonl")
+	write(t, src, []byte("a\n"))
+	makeCold(t, src)
+	afterSrcStat = func() { appendTo(t, src, []byte("b\n")) }
+	t.Cleanup(func() { afterSrcStat = func() {} })
+	sync(t, src, dst, Compress)
+	afterSrcStat = func() {}
+	if got := gunzip(t, dst+".gz"); !bytes.Equal(got, []byte("a\n")) {
+		t.Fatalf("gunzip(dst.gz) = %q, want the bytes before the append", got)
+	}
+	sync(t, src, dst, Generation)
+	assertEqual(t, dst, []byte("a\nb\n"))
+}
+
+// TestSyncFile_FutureStampNotTrusted covers a wall clock set back after a write: the backup's
+// stamp is then in the future, and source changes until the clock catches up must still be found.
+func TestSyncFile_FutureStampNotTrusted(t *testing.T) {
+	future := func(t *testing.T, path string) {
+		t.Helper()
+		f := time.Now().Add(time.Hour)
+		if err := os.Chtimes(path, f, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("Raw", func(t *testing.T) {
+		src, dst := paths(t, "a.jsonl")
+		write(t, src, []byte("a\n"))
+		sync(t, src, dst, Copy)
+		future(t, dst)
+		write(t, src, []byte("z\n"))
+		sync(t, src, dst, Generation)
+		assertEqual(t, dst, []byte("z\n"))
+		assertPreserved(t, filepath.Dir(dst), []byte("a\n"))
+	})
+	t.Run("Gz", func(t *testing.T) {
+		src, dst := paths(t, "a.jsonl")
+		write(t, src, []byte("a\n"))
+		makeCold(t, src)
+		sync(t, src, dst, Compress)
+		future(t, dst+".gz")
+		appendTo(t, src, []byte("b\n"))
+		sync(t, src, dst, Generation)
+		assertEqual(t, dst, []byte("a\nb\n"))
+		assertPreserved(t, filepath.Dir(dst), []byte("a\n"))
+	})
+}
+
+func TestSyncFile_SameSizeRewriteDetected(t *testing.T) {
+	src, dst := paths(t, "a.jsonl")
+	write(t, src, []byte("a\n"))
+	sync(t, src, dst, Copy)
+	write(t, src, []byte("z\n"))
+	later := time.Now().Add(time.Second)
+	if err := os.Chtimes(src, later, later); err != nil {
+		t.Fatal(err)
+	}
+	sync(t, src, dst, Generation)
+	assertEqual(t, dst, []byte("z\n"))
+	assertPreserved(t, filepath.Dir(dst), []byte("a\n"))
+}
+
+// TestSyncFile_BackdatedRewriteDetected sets the source mtime back after a same-size rewrite:
+// the fast path compares the source's ctime, which can't be set back (design doc §7).
+func TestSyncFile_BackdatedRewriteDetected(t *testing.T) {
+	src, dst := paths(t, "a.jsonl")
+	write(t, src, []byte("a\n"))
+	sync(t, src, dst, Copy)
+	write(t, src, []byte("z\n"))
+	fi, err := os.Stat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := fi.ModTime().Add(-time.Second)
+	if err := os.Chtimes(src, earlier, earlier); err != nil {
+		t.Fatal(err)
+	}
+	sync(t, src, dst, Generation)
+	assertEqual(t, dst, []byte("z\n"))
+	assertPreserved(t, filepath.Dir(dst), []byte("a\n"))
 }

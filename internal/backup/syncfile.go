@@ -47,41 +47,63 @@ const edgeSize = 4096
 // dst.gz name is removed. TestSyncFile_ColdResumedInterrupted makes it fail.
 var afterRename = func() error { return nil }
 
+// afterSrcStat runs once the source size for a write is measured. TestSyncFile_AppendDuringCompressDetected
+// appends to the source there; TestSyncFile_BackupMtimeIsObservationTime records the time there.
+var afterSrcStat = func() {}
+
 // SyncFile brings dst up to date with src. Rules: design doc §7.
+//
+// Every write stamps the backup's atime and mtime with t0, taken before the source is stat-ed,
+// so a source ctime before the backup's mtime means the source is unchanged since that write.
+// ctime, not mtime: it can't be set back, so a rewrite with a restored mtime is still caught.
+// A metadata-only change (chmod, xattr) also moves ctime and costs one full check.
 func SyncFile(src, dst string) (Action, error) {
+	t0 := time.Now()
+	fi, err := os.Stat(src)
+	if err != nil {
+		return None, err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return None, err
+	}
+	gz := dst + ".gz"
+	gzFi, gzErr := os.Stat(gz)
+	if gzErr != nil && !errors.Is(gzErr, os.ErrNotExist) {
+		return None, gzErr
+	}
+	dstFi, err := os.Stat(dst)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return None, err
+	}
+	// Unchanged since the write that stamped the backup: neither file is opened. When both dst and
+	// dst.gz exist, the cleanup below runs first.
+	if dstFi == nil && gzFi != nil && upToDate(fi, gzFi, t0) ||
+		dstFi != nil && gzFi == nil && fi.Size() == dstFi.Size() && upToDate(fi, dstFi, t0) {
+		return None, nil
+	}
+
 	sf, err := os.Open(src)
 	if err != nil {
 		return None, err
 	}
 	defer sf.Close()
-	fi, err := sf.Stat()
-	if err != nil {
+	// Re-stat the open file: if src was replaced after os.Stat, size and data must come from the same file.
+	if fi, err = sf.Stat(); err != nil {
 		return None, err
 	}
 	srcSize := fi.Size() // measured once: bytes appended after this wait for the next run
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return None, err
-	}
-	gz := dst + ".gz"
-	_, gzErr := os.Stat(gz)
-	if gzErr != nil && !errors.Is(gzErr, os.ErrNotExist) {
-		return None, gzErr
-	}
-	dstFi, err := os.Stat(dst)
-	if errors.Is(err, os.ErrNotExist) {
+	afterSrcStat()
+	if dstFi == nil {
 		if gzErr == nil {
-			return syncGz(sf, srcSize, dst)
+			return syncGz(sf, srcSize, dst, t0)
 		}
 		if err := checkSpace(dst, srcSize); err != nil {
 			return None, err
 		}
 		if !strings.HasSuffix(dst, ".zst") && time.Since(fi.ModTime()) > coldAfter {
-			return result(Compress, compressCopy(sf, srcSize, gz))
+			return result(Compress, compressCopy(sf, srcSize, gz, t0))
 		}
-		return result(Copy, fullCopy(sf, srcSize, dst))
-	}
-	if err != nil {
-		return None, err
+		return result(Copy, fullCopy(sf, srcSize, dst, t0))
 	}
 	if gzErr == nil {
 		// A run stopped between renaming dst into place and removing dst.gz: dst is current.
@@ -106,7 +128,7 @@ func SyncFile(src, dst string) (Action, error) {
 		if same {
 			return None, nil
 		}
-		return result(Generation, generation(sf, srcSize, dst))
+		return result(Generation, generation(sf, srcSize, dst, t0))
 	}
 	if srcSize >= dstSize {
 		if same, err = edgesEqual(sf, dst, dstSize); err != nil {
@@ -115,11 +137,20 @@ func SyncFile(src, dst string) (Action, error) {
 	}
 	switch {
 	case !same:
-		return result(Generation, generation(sf, srcSize, dst))
+		return result(Generation, generation(sf, srcSize, dst, t0))
 	case srcSize > dstSize:
-		return result(Append, appendTail(sf, dstSize, srcSize, dst))
+		return result(Append, appendTail(sf, dstSize, srcSize, dst, t0))
 	}
 	return None, nil
+}
+
+// upToDate reports whether src's ctime is before the backup's mtime (its t0 stamp). A stamp after
+// this run's t0 is not trusted: the wall clock was set back since, and later source writes could
+// look older than it. Without a syscall.Stat_t it reports false. Either false means a full check.
+func upToDate(src, backup os.FileInfo, t0 time.Time) bool {
+	st, ok := src.Sys().(*syscall.Stat_t)
+	stamp := backup.ModTime()
+	return ok && !stamp.After(t0) && time.Unix(st.Ctimespec.Unix()).Before(stamp)
 }
 
 // result reports None for a failed action.
@@ -131,7 +162,7 @@ func result(a Action, err error) (Action, error) {
 }
 
 // syncGz handles the case where only dst.gz exists.
-func syncGz(sf *os.File, srcSize int64, dst string) (Action, error) {
+func syncGz(sf *os.File, srcSize int64, dst string, t0 time.Time) (Action, error) {
 	gz := dst + ".gz"
 	want, err := gzComment(sf, srcSize)
 	if err != nil {
@@ -146,7 +177,7 @@ func syncGz(sf *os.File, srcSize int64, dst string) (Action, error) {
 	if err := linkPrev(gz); err != nil {
 		return None, err
 	}
-	if err := fullCopy(sf, srcSize, dst); err != nil {
+	if err := fullCopy(sf, srcSize, dst, t0); err != nil {
 		return None, err
 	}
 	if err := afterRename(); err != nil {
@@ -227,14 +258,14 @@ func checkSpace(dst string, size int64) error {
 }
 
 // generation keeps dst under a .prev name, then replaces it with a full copy.
-func generation(sf *os.File, srcSize int64, dst string) error {
+func generation(sf *os.File, srcSize int64, dst string, t0 time.Time) error {
 	if err := checkSpace(dst, srcSize); err != nil {
 		return err
 	}
 	if err := linkPrev(dst); err != nil {
 		return err
 	}
-	return fullCopy(sf, srcSize, dst)
+	return fullCopy(sf, srcSize, dst, t0)
 }
 
 // linkPrev keeps path's current file under a .prev name. If an earlier run linked the same
@@ -267,7 +298,7 @@ func linkPrev(path string) error {
 	}
 }
 
-func appendTail(sf *os.File, dstSize, srcSize int64, dst string) error {
+func appendTail(sf *os.File, dstSize, srcSize int64, dst string, t0 time.Time) error {
 	f, err := os.OpenFile(dst, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		return err
@@ -279,11 +310,15 @@ func appendTail(sf *os.File, dstSize, srcSize int64, dst string) error {
 	if err := f.Sync(); err != nil {
 		return err
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		return err
+	}
+	// If this fails, dst keeps the append's mtime; a source write during the append could then be skipped.
+	return os.Chtimes(dst, t0, t0)
 }
 
-func fullCopy(sf *os.File, srcSize int64, dst string) error {
-	return writeTmp(dst, func(w io.Writer) error {
+func fullCopy(sf *os.File, srcSize int64, dst string, t0 time.Time) error {
+	return writeTmp(dst, t0, func(w io.Writer) error {
 		if _, err := io.CopyN(w, io.NewSectionReader(sf, 0, srcSize), srcSize); err != nil {
 			return fmt.Errorf("copy %s: %w", sf.Name(), err)
 		}
@@ -291,12 +326,12 @@ func fullCopy(sf *os.File, srcSize int64, dst string) error {
 	})
 }
 
-func compressCopy(sf *os.File, srcSize int64, gz string) error {
+func compressCopy(sf *os.File, srcSize int64, gz string, t0 time.Time) error {
 	comment, err := gzComment(sf, srcSize)
 	if err != nil {
 		return err
 	}
-	return writeTmp(gz, func(w io.Writer) error {
+	return writeTmp(gz, t0, func(w io.Writer) error {
 		zw := gzip.NewWriter(w)
 		zw.Comment = comment
 		if _, err := io.CopyN(zw, io.NewSectionReader(sf, 0, srcSize), srcSize); err != nil {
@@ -306,8 +341,9 @@ func compressCopy(sf *os.File, srcSize int64, gz string) error {
 	})
 }
 
-// writeTmp writes target.tmp-<pid>, fsyncs it, and renames it to target.
-func writeTmp(target string, fill func(io.Writer) error) error {
+// writeTmp writes target.tmp-<pid>, fsyncs it, stamps it with t0, and renames it to target.
+// Stamping before the rename means target never carries a write-time mtime newer than t0.
+func writeTmp(target string, t0 time.Time, fill func(io.Writer) error) error {
 	tmp := target + ".tmp-" + strconv.Itoa(os.Getpid())
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -319,6 +355,9 @@ func writeTmp(target string, fill func(io.Writer) error) error {
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
+	}
+	if err == nil {
+		err = os.Chtimes(tmp, t0, t0)
 	}
 	if err == nil {
 		err = os.Rename(tmp, target)
