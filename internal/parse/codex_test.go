@@ -49,7 +49,8 @@ func TestCodex_Subagent(t *testing.T) {
 
 func TestCodex_OnlyMachineBlocks(t *testing.T) {
 	in := `{"timestamp":"2026-01-02T01:00:00Z","type":"session_meta","payload":{"id":"T3","timestamp":"2026-01-02T01:00:00Z"}}` + "\n" +
-		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_instructions>\nbe nice\n</user_instructions>"},7,{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}` + "\n"
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_instructions>\nbe nice\n</user_instructions>"},7,{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<command-name>/review</command-name>\n<command-message>review</command-message>\n<command-args></command-args>"}]}}` + "\n"
 	s, err := Codex(strings.NewReader(in))
 	if err != nil {
 		t.Fatal(err)

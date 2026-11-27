@@ -23,7 +23,9 @@ type codexLine struct {
 }
 
 // Tags of machine-injected user blocks; each is removed as a <tag>...</tag> pair.
-var codexMachineTags = []string{"environment_context", "user_instructions", "permissions instructions", "recommended_plugins"}
+var codexMachineTags = []string{"environment_context", "user_instructions", "permissions instructions", "recommended_plugins",
+	// Slash-command wrappers, as in Claude sessions.
+	"command-name", "command-message", "command-args"}
 
 var codexMachineBlocks = func() []*regexp.Regexp {
 	var res []*regexp.Regexp
