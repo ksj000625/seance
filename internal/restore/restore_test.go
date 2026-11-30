@@ -505,6 +505,9 @@ func TestRestore_MainFailureIsRetryable(t *testing.T) {
 	bp := c.BackupPath(source.Claude, mainRel)
 	saved := read(t, bp)
 	remove(t, main, a, b, bp)
+	if _, err := db.Exec(`UPDATE sessions SET source_present=0 WHERE session_key=?`, "claude:"+uuid1); err != nil {
+		t.Fatal(err)
+	}
 
 	r, err := Restore(db, c, "claude:"+uuid1)
 	if err == nil || len(r.Failed) != 1 || r.Failed[0] != main {
@@ -512,6 +515,9 @@ func TestRestore_MainFailureIsRetryable(t *testing.T) {
 	}
 	if !has(r.Restored, a) || !has(r.Restored, b) {
 		t.Errorf("Restored = %v, want both children", r.Restored)
+	}
+	if s, err := db.Session("claude:" + uuid1); err != nil || s.SourcePresent {
+		t.Errorf("main failed but session marked present: %+v, %v", s, err)
 	}
 	write(t, bp, saved)
 	r, err = Restore(db, c, "claude:"+uuid1)
