@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/ksj000625/seance/internal/index"
 	"github.com/ksj000625/seance/internal/source"
@@ -25,6 +26,7 @@ var (
 // Result lists what Restore wrote and skipped.
 type Result struct {
 	Restored, Skipped []string
+	Failed            []string // paths that could not be restored; Restore also returns an error
 	ResumeLine        string
 }
 
@@ -35,10 +37,48 @@ func supported(harness string) bool {
 	return harness == "claude" || harness == "codex" && codexRestoreSupported
 }
 
+// mainFile returns the files row of s's primary backup.
+func mainFile(db *index.DB, s index.SessionRow) (index.FileRow, []index.FileRow, error) {
+	files, err := db.Files(s.Key)
+	if err != nil {
+		return index.FileRow{}, nil, err
+	}
+	for _, f := range files {
+		if f.BackupPath == s.PrimaryBackup {
+			return f, files, nil
+		}
+	}
+	return index.FileRow{}, nil, fmt.Errorf("session %s: primary backup %s not indexed", s.Key, s.PrimaryBackup)
+}
+
+// present asks the disk, not the possibly stale index. Lstat: a symlink, even a dangling one, counts.
+// Codex candidates include the archived and compressed forms of the same rollout.
+func present(c source.Config, harness, path string) (bool, error) {
+	for _, p := range index.SourceCandidates(c, source.Harness(harness), path) {
+		if _, err := os.Lstat(p); err == nil {
+			return true, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// Present reports whether s's main session file exists on disk, the same check Restore uses.
+func Present(db *index.DB, c source.Config, s index.SessionRow) (bool, error) {
+	main, _, err := mainFile(db, s)
+	if err != nil {
+		return false, err
+	}
+	return present(c, s.Harness, main.SourcePath)
+}
+
 // CanRestore reports whether s is deleted at the source and its harness supports restore.
 func CanRestore(s index.SessionRow) bool { return !s.SourcePresent && supported(s.Harness) }
 
 // Restore copies a deleted session back to its original paths, skipping any path that already exists.
+// Subagent files go first and a failed one does not stop the rest; the main file goes last, so after
+// any failure before it a rerun is not refused with ErrSourcePresent.
 func Restore(db *index.DB, c source.Config, key string) (Result, error) {
 	var r Result
 	s, err := db.Session(key)
@@ -48,27 +88,17 @@ func Restore(db *index.DB, c source.Config, key string) (Result, error) {
 	if !supported(s.Harness) {
 		return r, ErrUnsupported
 	}
-	files, err := db.Files(key)
+	main, files, err := mainFile(db, s)
 	if err != nil {
 		return r, err
 	}
-	var main index.FileRow
-	for _, f := range files {
-		if f.BackupPath == s.PrimaryBackup {
-			main = f
-		}
-	}
-	if main.SourcePath == "" {
-		return r, fmt.Errorf("restore %s: primary backup %s not indexed", key, s.PrimaryBackup)
-	}
-	// Lstat: a symlink, even a dangling one, occupies the slot. The index may be stale, so ask the disk.
-	if _, err := os.Lstat(main.SourcePath); err == nil {
-		return r, ErrSourcePresent
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	if ok, err := present(c, s.Harness, main.SourcePath); err != nil {
 		return r, fmt.Errorf("restore %s: %w", key, err)
+	} else if ok {
+		return r, ErrSourcePresent
 	}
 
-	todo := []index.FileRow{main}
+	var todo []index.FileRow
 	if s.Harness == "claude" {
 		kids, err := db.Children(key)
 		if err != nil {
@@ -91,26 +121,72 @@ func Restore(db *index.DB, c source.Config, key string) (Result, error) {
 			}
 		}
 	}
+	todo = append(todo, main)
 
+	root := c.Root(source.Harness(s.Harness))
+	var errs []error
 	for _, f := range todo {
-		ok, err := restoreFile(filepath.Join(c.DataDir, "backups", filepath.FromSlash(f.BackupPath)), f.SourcePath)
+		ok, err := restoreFile(filepath.Join(c.DataDir, "backups", filepath.FromSlash(f.BackupPath)), f.SourcePath, root)
 		if ok { // linked, even if the cleanup after it failed
 			r.Restored = append(r.Restored, f.SourcePath)
 		} else if err == nil {
 			r.Skipped = append(r.Skipped, f.SourcePath)
 		}
 		if err != nil {
-			return r, fmt.Errorf("restore %s: %w", f.SourcePath, err)
+			r.Failed = append(r.Failed, f.SourcePath)
+			errs = append(errs, fmt.Errorf("restore %s: %w", f.SourcePath, err))
+		} else if f == main {
+			errs = append(errs, db.MarkPresent(key)) // the slot is filled either way
 		}
 	}
 	r.ResumeLine = ShellLine(s)
-	return r, nil
+	return r, errors.Join(errs...)
+}
+
+// insideRoot checks that target, after resolving symlinks in its existing ancestors, lies below root.
+// A root that is itself a symlink is fine: both sides are resolved.
+func insideRoot(target, root string) error {
+	root, target = filepath.Clean(root), filepath.Clean(target)
+	if rel, err := filepath.Rel(root, target); err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return fmt.Errorf("%s is outside %s", target, root)
+	}
+	realRoot, err := realPath(root)
+	if err != nil {
+		return err
+	}
+	realDir, err := realPath(filepath.Dir(target))
+	if err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(realRoot, realDir); err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return fmt.Errorf("%s resolves outside %s", target, root)
+	}
+	return nil
+}
+
+// realPath resolves symlinks in the longest existing prefix of p and appends the rest unchanged.
+func realPath(p string) (string, error) {
+	rest := ""
+	for {
+		r, err := filepath.EvalSymlinks(p)
+		if err == nil {
+			return filepath.Join(r, rest), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) || filepath.Dir(p) == p {
+			return "", err
+		}
+		rest = filepath.Join(filepath.Base(p), rest)
+		p = filepath.Dir(p)
+	}
 }
 
 // restoreFile links a copy of backup into the empty slot target and reports whether it did.
 // It never opens target for writing: the copy goes to a temp file that os.Link puts in place,
 // and Link fails with EEXIST if anything took the slot meanwhile.
-func restoreFile(backup, target string) (bool, error) {
+func restoreFile(backup, target, root string) (bool, error) {
+	if err := insideRoot(target, root); err != nil {
+		return false, err
+	}
 	if _, err := os.Lstat(target); err == nil {
 		return false, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {

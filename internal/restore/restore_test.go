@@ -428,3 +428,196 @@ func TestRestore_NoTempLeftOnFailure(t *testing.T) {
 		noTemp(t, c.ClaudeRoot)
 	})
 }
+
+// M6: docs/measurements.md records CODEX_RESTORE = yes.
+func TestCodexRestoreSupported(t *testing.T) {
+	if !codexRestoreSupported {
+		t.Error("codexRestoreSupported must be true per docs/measurements.md (CODEX_RESTORE)")
+	}
+}
+
+// M3: ids outside [A-Za-z0-9._-] are quoted.
+func TestShellLine_QuotesOddID(t *testing.T) {
+	s := index.SessionRow{Harness: "claude", NativeID: "a b'c;rm"}
+	if got, want := ShellLine(s), `claude --resume 'a b'\''c;rm'`; got != want {
+		t.Errorf("ShellLine = %q, want %q", got, want)
+	}
+}
+
+func codexSession(t *testing.T, c source.Config, db *index.DB) string {
+	t.Helper()
+	content := `{"timestamp":"2026-01-02T01:00:00Z","type":"session_meta","payload":{"id":"` + codexID + `","timestamp":"2026-01-02T01:00:00Z","cwd":"/Users/me/app"}}` + "\n"
+	src := backed(t, c, source.Codex, codexR, content)
+	update(t, c, db)
+	return src
+}
+
+// I1: a Codex rollout that lives on as archived or compressed is still present.
+func TestRestore_CodexAlternatePathsPresent(t *testing.T) {
+	for name, alt := range map[string]func(src string, c source.Config) string{
+		"archived": func(src string, c source.Config) string {
+			return filepath.Join(c.CodexRoot, "archived_sessions", filepath.Base(src))
+		},
+		"zst": func(src string, c source.Config) string { return src + ".zst" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, db := setup(t)
+			src := codexSession(t, c, db)
+			remove(t, src)
+			write(t, alt(src, c), "LIVE")
+			if _, err := Restore(db, c, "codex:"+codexID); !errors.Is(err, ErrSourcePresent) {
+				t.Fatalf("err = %v, want ErrSourcePresent", err)
+			}
+			if _, err := os.Lstat(src); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("copy created at original path: %v", err)
+			}
+			s, _ := db.Session("codex:" + codexID)
+			if ok, err := Present(db, c, s); err != nil || !ok {
+				t.Errorf("Present = %v, %v; want true", ok, err)
+			}
+		})
+	}
+}
+
+// I2: children go first and their failures do not stop the rest; main is last.
+func TestRestore_ChildFailureKeepsGoing(t *testing.T) {
+	c, db := setup(t)
+	main, a, b := claudeSession(t, c, db)
+	remove(t, main, a, b, c.BackupPath(source.Claude, subA))
+
+	r, err := Restore(db, c, "claude:"+uuid1)
+	if err == nil {
+		t.Fatal("want an error for the child whose backup is gone")
+	}
+	if len(r.Failed) != 1 || r.Failed[0] != a {
+		t.Errorf("Failed = %v, want [%s]", r.Failed, a)
+	}
+	if !has(r.Restored, main) || !has(r.Restored, b) {
+		t.Errorf("Restored = %v, want main and b", r.Restored)
+	}
+	noTemp(t, c.ClaudeRoot)
+}
+
+// I2: if main fails, the children are already back and a rerun can retry main.
+func TestRestore_MainFailureIsRetryable(t *testing.T) {
+	c, db := setup(t)
+	main, a, b := claudeSession(t, c, db)
+	bp := c.BackupPath(source.Claude, mainRel)
+	saved := read(t, bp)
+	remove(t, main, a, b, bp)
+
+	r, err := Restore(db, c, "claude:"+uuid1)
+	if err == nil || len(r.Failed) != 1 || r.Failed[0] != main {
+		t.Fatalf("err = %v, Failed = %v; want main failed", err, r.Failed)
+	}
+	if !has(r.Restored, a) || !has(r.Restored, b) {
+		t.Errorf("Restored = %v, want both children", r.Restored)
+	}
+	write(t, bp, saved)
+	r, err = Restore(db, c, "claude:"+uuid1)
+	if err != nil || len(r.Restored) != 1 || r.Restored[0] != main || len(r.Skipped) != 2 {
+		t.Fatalf("rerun: err = %v, Restored = %v, Skipped = %v", err, r.Restored, r.Skipped)
+	}
+}
+
+// I3: a source_path outside the harness root is never written.
+func TestRestore_RefusesOutsideRoot(t *testing.T) {
+	for name, path := range map[string]func(c source.Config) string{
+		"absolute": func(c source.Config) string { return filepath.Join(filepath.Dir(c.DataDir), "outside", "x.jsonl") },
+		"dotdot":   func(c source.Config) string { return c.ClaudeRoot + "/../../escape.jsonl" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, db := setup(t)
+			main, a, b := claudeSession(t, c, db)
+			remove(t, main, a, b)
+			bad := path(c)
+			if _, err := db.Exec(`UPDATE files SET source_path=? WHERE backup_path=?`, bad, "claude/"+subA); err != nil {
+				t.Fatal(err)
+			}
+			r, err := Restore(db, c, "claude:"+uuid1)
+			if err == nil || !has(r.Failed, bad) {
+				t.Fatalf("err = %v, Failed = %v; want %s failed", err, r.Failed, bad)
+			}
+			if _, err := os.Lstat(filepath.Clean(bad)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("file written outside root: %v", err)
+			}
+			if _, err := os.Lstat(filepath.Dir(filepath.Clean(bad))); name == "absolute" && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("directory created outside root: %v", err)
+			}
+		})
+	}
+}
+
+// M2: a symlinked project folder pointing outside the root is not followed.
+func TestRestore_RefusesSymlinkedProjectDir(t *testing.T) {
+	c, db := setup(t)
+	claudeSession(t, c, db)
+	pdir := filepath.Join(c.ClaudeRoot, proj)
+	if err := os.RemoveAll(pdir); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, pdir); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Restore(db, c, "claude:"+uuid1)
+	if err == nil || len(r.Restored) != 0 {
+		t.Fatalf("err = %v, Restored = %v; want refusal", err, r.Restored)
+	}
+	if ents, _ := os.ReadDir(outside); len(ents) != 0 {
+		t.Errorf("written through symlink: %v", ents)
+	}
+}
+
+// I3: a harness root that is itself a symlink is a normal setup.
+func TestRestore_SymlinkedRootAllowed(t *testing.T) {
+	c, db := setup(t)
+	real := filepath.Join(t.TempDir(), "real projects")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(c.ClaudeRoot), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, c.ClaudeRoot); err != nil {
+		t.Fatal(err)
+	}
+	main, a, b := claudeSession(t, c, db)
+	if err := os.RemoveAll(filepath.Join(real, proj)); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Restore(db, c, "claude:"+uuid1)
+	if err != nil || len(r.Restored) != 3 {
+		t.Fatalf("err = %v, Restored = %v", err, r.Restored)
+	}
+	for _, p := range []string{main, a, b} {
+		if _, err := os.Stat(p); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// I4: after a restore the index and Present agree that the source is back.
+func TestRestore_MarksSourcePresent(t *testing.T) {
+	c, db := setup(t)
+	main, a, b := claudeSession(t, c, db)
+	remove(t, main, a, b)
+	update(t, c, db)
+	s, _ := db.Session("claude:" + uuid1)
+	if s.SourcePresent {
+		t.Fatal("fixture: index should see the source missing")
+	}
+	if ok, err := Present(db, c, s); err != nil || ok {
+		t.Fatalf("Present before restore = %v, %v", ok, err)
+	}
+	if _, err := Restore(db, c, "claude:"+uuid1); err != nil {
+		t.Fatal(err)
+	}
+	s, _ = db.Session("claude:" + uuid1)
+	if !s.SourcePresent || s.MissingSince != "" {
+		t.Errorf("after restore: SourcePresent = %v, MissingSince = %q", s.SourcePresent, s.MissingSince)
+	}
+	if ok, err := Present(db, c, s); err != nil || !ok {
+		t.Errorf("Present after restore = %v, %v", ok, err)
+	}
+}

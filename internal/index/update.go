@@ -470,10 +470,10 @@ func (db *DB) refreshSession(c source.Config, key string, parsed map[string]pars
 	return nil
 }
 
-// sourceCandidates lists the paths where a backup's source may live now. Codex compresses
+// SourceCandidates lists the paths where a backup's source may live now. Codex compresses
 // rollouts (.jsonl -> .jsonl.zst) and archives them (sessions/... -> archived_sessions/<name>).
 // Unarchiving needs no candidate: the next sync backs up the file at its new path.
-func sourceCandidates(c source.Config, h source.Harness, p string) []string {
+func SourceCandidates(c source.Config, h source.Harness, p string) []string {
 	if h != source.Codex {
 		return []string{p}
 	}
@@ -505,7 +505,7 @@ func (db *DB) refreshSourcePresent(c source.Config) error {
 			continue
 		}
 		now[key] = false
-		for _, p := range sourceCandidates(c, source.Harness(h), src) {
+		for _, p := range SourceCandidates(c, source.Harness(h), src) {
 			_, err := os.Stat(p)
 			if err == nil {
 				now[key] = true
@@ -570,4 +570,12 @@ func (db *DB) Warnings(c source.Config) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// MarkPresent records that key's source file exists again, e.g. right after a restore.
+func (db *DB) MarkPresent(key string) error {
+	if _, err := db.Exec(`UPDATE sessions SET source_present=1, source_missing_since=NULL WHERE session_key=?`, key); err != nil {
+		return fmt.Errorf("mark %s present: %w", key, err)
+	}
+	return nil
 }

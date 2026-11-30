@@ -15,7 +15,7 @@ func runResume(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: seance resume <key>")
 		return 2
 	}
-	_, db, ok := openIndex("resume")
+	c, db, ok := openIndex("resume")
 	if !ok {
 		return 1
 	}
@@ -24,9 +24,27 @@ func runResume(args []string) int {
 	if !ok {
 		return 1
 	}
-	line := restore.ShellLine(s)
-	if !s.SourcePresent {
+	if s.Harness == "claude" && s.ParentKey != "" {
+		fmt.Fprintln(os.Stderr, "resume: this is a subagent session; resume its parent session instead:")
+		if p, err := db.Session(s.ParentKey); err == nil {
+			fmt.Println(restore.ShellLine(p))
+		}
+		return 1
+	}
+	// Same disk check as restore, so the two commands never point at each other.
+	present, err := restore.Present(db, c, s)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "resume:", err)
+		return 1
+	}
+	if !present {
 		fmt.Fprintf(os.Stderr, "resume: the session file is gone; run `seance restore %s` first\n", args[0])
+		return 1
+	}
+	line := restore.ShellLine(s)
+	if s.CWD == "" {
+		fmt.Fprintln(os.Stderr, "resume: no working directory recorded for this session; run this from the right directory:")
+		fmt.Println(line)
 		return 1
 	}
 	if fi, err := os.Stat(s.CWD); err != nil || !fi.IsDir() {
@@ -74,6 +92,9 @@ func runRestore(args []string) int {
 	for _, p := range r.Skipped {
 		fmt.Println("skipped (already exists)", p)
 	}
+	for _, p := range r.Failed {
+		fmt.Println("FAILED", p)
+	}
 	switch {
 	case errors.Is(err, restore.ErrSourcePresent):
 		fmt.Fprintf(os.Stderr, "restore: the session file still exists, resume it instead: seance resume %s\n", args[0])
@@ -83,6 +104,9 @@ func runRestore(args []string) int {
 		return 1
 	case err != nil:
 		fmt.Fprintln(os.Stderr, "restore:", err)
+		if len(r.Failed) > 0 {
+			fmt.Fprintln(os.Stderr, "restore: fix the cause and rerun; files already restored are skipped")
+		}
 		return 1
 	}
 	fmt.Println("resume with:")

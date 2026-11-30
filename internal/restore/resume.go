@@ -18,11 +18,25 @@ func Command(s index.SessionRow) []string {
 
 // ShellLine returns a copy-pasteable "cd <cwd> && <command>" line, shell-quoted.
 func ShellLine(s index.SessionRow) string {
-	cmd := strings.Join(Command(s), " ")
+	argv := Command(s)
+	argv[len(argv)-1] = word(argv[len(argv)-1])
+	cmd := strings.Join(argv, " ")
 	if s.CWD == "" {
 		return cmd
 	}
 	return "cd " + quote(s.CWD) + " && " + cmd
+}
+
+// word quotes s unless it is non-empty and made only of [A-Za-z0-9._-].
+func word(s string) string {
+	safe := s != ""
+	for _, r := range s {
+		safe = safe && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-", r))
+	}
+	if safe {
+		return s
+	}
+	return quote(s)
 }
 
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
