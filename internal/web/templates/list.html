@@ -1,28 +1,10 @@
 {{define "content"}}
-<nav>
-<form action="/" method="get">
-{{if .HasProject}}<input type="hidden" name="project" value="{{.Project}}">{{end}}
-<label><input type="checkbox" name="deleted" value="1"{{if .Deleted}} checked{{end}}> Deleted only</label>
-<button type="submit">Filter</button>
-</form>
-<ul>
-<li><a href="/?{{if .Deleted}}deleted=1{{end}}">All projects</a></li>
-{{if .NoCWD}}<li><a href="/?project={{if .Deleted}}&amp;deleted=1{{end}}">(no cwd)</a> ({{.NoCWD}})</li>{{end}}
-</ul>
-<ul class="tree">
-{{range .Tree}}<li>{{template "node" .}}</li>
+<h2 class="heading">{{if .Nav.HasProject}}{{or .Nav.Project "(no cwd)"}}{{else}}All projects{{end}}{{if .Nav.Deleted}} · deleted only{{end}} <span class="muted">{{len .Sessions}}</span></h2>
+<ul class="rows">
+{{range .Sessions}}<li class="row">
+<a class="title" href="/s/{{pathesc .Key}}">{{or .Title .NativeID}}</a>
+<div class="meta"><span class="badge">{{.Harness}}</span>{{if not .SourcePresent}}<span class="badge warn">⚠ deleted</span>{{end}}<span class="path">{{.CWD}}</span><time>{{when .LastActivity}}</time></div>
+</li>
+{{else}}<li class="empty">No sessions.</li>
 {{end}}</ul>
-</nav>
-<section>
-<ul>
-{{range .Sessions}}<li><a href="/s/{{pathesc .Key}}">{{or .Title .NativeID}}</a> <small>{{.Harness}} · {{.LastActivity}}{{if not .SourcePresent}} · ⚠ deleted{{end}}</small></li>
-{{else}}<li>No sessions.</li>
-{{end}}</ul>
-</section>
 {{end}}
-
-{{define "label"}}{{if .IsCWD}}<a href="/?project={{.CWD}}{{if .Deleted}}&amp;deleted=1{{end}}">{{or .Label "/"}}</a>{{else}}{{or .Label "/"}}{{end}} ({{.Count}}){{end}}
-
-{{define "node"}}{{if .Children}}<details{{if .Open}} open{{end}}><summary>{{template "label" .}}</summary>
-<ul>{{range .Children}}<li>{{template "node" .}}</li>
-{{end}}</ul></details>{{else}}{{template "label" .}}{{end}}{{end}}

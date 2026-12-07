@@ -1,9 +1,12 @@
 {{define "query"}}{{.Query}}{{end}}
 {{define "content"}}
-<section>
-<ul>
-{{range .Hits}}<li><a href="/s/{{pathesc .Session.Key}}">{{or .Session.Title .Session.NativeID}}</a> <small>{{.Session.Harness}} · {{.Session.CWD}}{{if not .Session.SourcePresent}} · ⚠ deleted{{end}}</small><br><small>{{.Snippet}}</small></li>
-{{else}}<li>No results.</li>
+<h2 class="heading">Results for “{{.Query}}” <span class="muted">{{len .Hits}}</span></h2>
+<ul class="rows">
+{{range .Hits}}<li class="row">
+<a class="title" href="/s/{{pathesc .Session.Key}}">{{or .Session.Title .Session.NativeID}}</a>
+<div class="meta"><span class="badge">{{.Session.Harness}}</span>{{if not .Session.SourcePresent}}<span class="badge warn">⚠ deleted</span>{{end}}<span class="path">{{.Session.CWD}}</span><time>{{when .Session.LastActivity}}</time></div>
+<p class="snippet">{{.Snippet}}</p>
+</li>
+{{else}}<li class="empty">No results.</li>
 {{end}}</ul>
-</section>
 {{end}}

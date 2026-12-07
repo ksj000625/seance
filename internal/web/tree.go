@@ -11,6 +11,7 @@ type treeNode struct {
 	CWD     string // the full cwd, set only when IsCWD
 	IsCWD   bool   // some session started exactly here
 	Open    bool   // the selected cwd is this node or below it
+	Current bool   // this node is the selected cwd
 	Deleted bool   // links keep the deleted=1 filter
 	Count   int    // sessions in this node's subtree
 	// Children is sorted by Label.
@@ -52,7 +53,8 @@ func buildTree(counts map[string]int, selected string, deleted bool) []*treeNode
 // finish converts kids to sorted Children, sums counts, sets Open, and, when merge is set
 // (everywhere but the unlabeled root), merges a single-child chain into one node.
 func finish(n *treeNode, selected string, merge bool) *treeNode {
-	n.Open = n.IsCWD && n.CWD == selected
+	n.Current = n.IsCWD && n.CWD == selected
+	n.Open = n.Current
 	for _, k := range n.kids {
 		c := finish(k, selected, true)
 		n.Children = append(n.Children, c)

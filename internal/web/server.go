@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ksj000625/seance/internal/index"
 	"github.com/ksj000625/seance/internal/restore"
@@ -27,10 +28,10 @@ const cookieName = "seance_token"
 var assets embed.FS
 
 var pages = func() map[string]*template.Template {
-	funcs := template.FuncMap{"pathesc": url.PathEscape}
+	funcs := template.FuncMap{"pathesc": url.PathEscape, "when": when}
 	m := map[string]*template.Template{}
 	for _, p := range []string{"list", "search", "session"} {
-		m[p] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(assets, "templates/layout.html", "templates/"+p+".html"))
+		m[p] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(assets, "templates/layout.html", "templates/nav.html", "templates/"+p+".html"))
 	}
 	return m
 }()
@@ -104,19 +105,48 @@ func (s *server) render(w http.ResponseWriter, page string, data any) {
 	b.WriteTo(w)
 }
 
-func (s *server) list(w http.ResponseWriter, r *http.Request) {
-	deleted := r.URL.Query().Get("deleted") == "1"
+// when shows an RFC3339 timestamp as local "2006-01-02 15:04"; anything else is shown as is.
+func when(ts string) string {
+	t, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return ts
+	}
+	return t.Local().Format("2006-01-02 15:04")
+}
+
+// navData is the sidebar: the cwd tree and the deleted-only switch.
+type navData struct {
+	Tree       []*treeNode
+	NoCWD      int
+	Project    string
+	HasProject bool
+	Deleted    bool
+	Selected   bool // a cwd is in focus, so "All projects" is not highlighted
+}
+
+// nav lists sessions for the sidebar and returns them too, so the list view can reuse them.
+func (s *server) nav(deleted bool, project string, hasProject bool) (navData, []index.SessionRow, error) {
 	all, err := s.db.List(index.ListFilter{DeletedOnly: deleted})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return navData{}, nil, err
 	}
 	counts := map[string]int{}
 	for _, x := range all {
 		counts[x.CWD]++
 	}
+	return navData{Tree: buildTree(counts, project, deleted), NoCWD: counts[""], Project: project, HasProject: hasProject,
+		Deleted: deleted, Selected: hasProject || project != ""}, all, nil
+}
+
+func (s *server) list(w http.ResponseWriter, r *http.Request) {
+	deleted := r.URL.Query().Get("deleted") == "1"
 	// Has, not Get: "?project=" selects sessions with no cwd.
 	sel, has := r.URL.Query().Get("project"), r.URL.Query().Has("project")
+	nav, all, err := s.nav(deleted, sel, has)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	sessions := all
 	if has {
 		sessions = nil
@@ -126,7 +156,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.render(w, "list", map[string]any{"Tree": buildTree(counts, sel, deleted), "NoCWD": counts[""], "Sessions": sessions, "Project": sel, "HasProject": has, "Deleted": deleted})
+	s.render(w, "list", map[string]any{"Nav": nav, "Sessions": sessions})
 }
 
 const searchLimit = 50
@@ -138,7 +168,12 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	s.render(w, "search", map[string]any{"Query": q, "Hits": hits})
+	nav, _, err := s.nav(false, "", false)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.render(w, "search", map[string]any{"Nav": nav, "Query": q, "Hits": hits})
 }
 
 // lookup loads the session named in the path, writing 404 or 500 when it cannot.
@@ -212,12 +247,18 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) {
 	if !hasPrev {
 		raws = nil
 	}
-	var tr bytes.Buffer
-	if err := index.WriteTranscript(s.c, sess, &tr); err != nil {
-		tr.WriteString("\n(could not read transcript: " + err.Error() + ")\n")
+	msgs, err := index.Transcript(s.c, sess)
+	readErr := ""
+	if err != nil {
+		readErr = err.Error()
+	}
+	nav, _, err := s.nav(false, sess.CWD, false)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
 	s.render(w, "session", map[string]any{
-		"S": sess, "Children": kids, "Raw": raws, "Transcript": tr.String(),
+		"Nav": nav, "S": sess, "Children": kids, "Raw": raws, "Messages": msgs, "ReadErr": readErr,
 		"Resume": restore.ShellLine(sess), "CanRestore": restore.CanRestore(sess), "Token": s.token,
 	})
 }
