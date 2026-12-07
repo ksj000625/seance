@@ -24,7 +24,7 @@ func doctorSetup(t *testing.T) source.Config {
 	t.Helper()
 	root := t.TempDir()
 	c := source.Config{
-		ClaudeRoot: filepath.Join(root, "claude"),
+		ClaudeRoot: filepath.Join(root, "claude", "projects"),
 		CodexRoot:  filepath.Join(root, "codex"),
 		DataDir:    filepath.Join(root, "data"),
 	}
@@ -33,6 +33,8 @@ func doctorSetup(t *testing.T) source.Config {
 			t.Fatal(err)
 		}
 	}
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(root, "claude"))
+	t.Setenv("CODEX_HOME", c.CodexRoot)
 	if err := c.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -42,10 +44,15 @@ func doctorSetup(t *testing.T) source.Config {
 		t.Fatal(err)
 	}
 	db.Close()
-	old := launchctlPrint
-	launchctlPrint = func() error { return nil }
-	t.Cleanup(func() { launchctlPrint = old })
+	setLaunchd(t, "", nil)
 	return c
+}
+
+func setLaunchd(t *testing.T, out string, err error) {
+	t.Helper()
+	old := launchctlPrint
+	launchctlPrint = func() (string, error) { return out, err }
+	t.Cleanup(func() { launchctlPrint = old })
 }
 
 func writeDoctorReport(t *testing.T, c source.Config, r backup.Report) {
@@ -97,6 +104,7 @@ func TestDoctor_NoReport(t *testing.T) {
 func TestDoctor_MissingCodexIsOK(t *testing.T) {
 	c := doctorSetup(t)
 	c.CodexRoot = filepath.Join(t.TempDir(), "absent")
+	t.Setenv("CODEX_HOME", c.CodexRoot)
 	ch := findCheck(t, doctorChecks(c, doctorNow), "codex root")
 	if !ch.OK || !strings.Contains(ch.Detail, "not used") {
 		t.Errorf("got %+v", ch)
@@ -151,7 +159,7 @@ func TestDoctor_NoStateDB(t *testing.T) {
 func TestDoctor_NoConfigAndLaunchd(t *testing.T) {
 	c := doctorSetup(t)
 	os.Remove(filepath.Join(c.DataDir, "config.json"))
-	launchctlPrint = func() error { return errors.New("not loaded") }
+	setLaunchd(t, "", errors.New("not loaded"))
 	cs := doctorChecks(c, doctorNow)
 	for _, n := range []string{"config.json", "launchd"} {
 		if findCheck(t, cs, n).OK {
@@ -247,7 +255,7 @@ func TestDoctor_DriftWarning(t *testing.T) {
 	}
 	db.Close()
 	ch := findCheck(t, doctorChecks(c, doctorNow), "drift")
-	if ch.OK || !strings.Contains(ch.Detail, "1 warnings") || !strings.Contains(ch.Detail, "T9") {
+	if ch.OK || !strings.Contains(ch.Detail, "1 warning;") || !strings.Contains(ch.Detail, "T9") {
 		t.Errorf("got %+v", ch)
 	}
 }
@@ -265,9 +273,7 @@ func TestPrintChecks(t *testing.T) {
 
 func TestRunDoctor_ExitCode(t *testing.T) {
 	homeConfig(t) // nothing synced yet: last sync and drift checks fail
-	old := launchctlPrint
-	launchctlPrint = func() error { return nil }
-	t.Cleanup(func() { launchctlPrint = old })
+	setLaunchd(t, "", nil)
 	if code := runDoctor(nil); code != 1 {
 		t.Errorf("runDoctor = %d, want 1", code)
 	}
@@ -275,6 +281,9 @@ func TestRunDoctor_ExitCode(t *testing.T) {
 
 func TestDoctor_BackupSizePartial(t *testing.T) {
 	c := doctorSetup(t)
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
 	dir := filepath.Join(c.DataDir, "backups")
 	locked := filepath.Join(dir, "locked")
 	os.MkdirAll(locked, 0o755)
@@ -286,6 +295,112 @@ func TestDoctor_BackupSizePartial(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(locked, 0o755) })
 	ch := findCheck(t, doctorChecks(c, doctorNow), "backup size")
 	if !ch.OK || !strings.Contains(ch.Detail, "10 bytes") || !strings.Contains(ch.Detail, "partial:") {
+		t.Errorf("got %+v", ch)
+	}
+}
+
+func TestDoctor_RootMissingButBackupsExist(t *testing.T) {
+	c := doctorSetup(t)
+	c.CodexRoot = filepath.Join(t.TempDir(), "absent")
+	t.Setenv("CODEX_HOME", c.CodexRoot)
+	p := c.BackupPath(source.Codex, "sessions/x.jsonl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ch := findCheck(t, doctorChecks(c, doctorNow), "codex root")
+	if ch.OK || !strings.Contains(ch.Detail, "root missing but backups exist; re-run seance install") {
+		t.Errorf("got %+v", ch)
+	}
+}
+
+func TestDoctor_RootDiffersFromEnv(t *testing.T) {
+	c := doctorSetup(t)
+	other := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", other)
+	ch := findCheck(t, doctorChecks(c, doctorNow), "claude root")
+	if ch.OK || !strings.Contains(ch.Detail, "differs from current environment ("+filepath.Join(other, "projects")+"); re-run seance install") {
+		t.Errorf("got %+v", ch)
+	}
+}
+
+func TestDoctor_Launchd(t *testing.T) {
+	c := doctorSetup(t)
+	exe := filepath.Join(t.TempDir(), "seance")
+	os.WriteFile(exe, nil, 0o755)
+	gone := filepath.Join(t.TempDir(), "gone")
+	cases := []struct {
+		name, out string
+		err       error
+		ok        bool
+		detail    string
+	}{
+		{"ok", "\tprogram = " + exe + "\n\tlast exit code = 0\n", nil, true, ""},
+		{"never ran", "\tprogram = " + exe + "\n\tlast exit code = (never exited)\n", nil, true, ""},
+		{"no exit line", "\tprogram = " + exe + "\n", nil, true, ""},
+		{"program gone", "\tprogram = " + gone + "\n", nil, false, "program " + gone + " not found; re-run seance install"},
+		{"bad exit", "\tprogram = " + exe + "\n\tlast exit code = 3\n", nil, false, "last run exited 3; see " + filepath.Join(c.DataDir, "logs", "sync.log")},
+		{"not registered", "", errors.New("exit 113"), false, "not registered; run seance install"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setLaunchd(t, tc.out, tc.err)
+			ch := findCheck(t, doctorChecks(c, doctorNow), "launchd")
+			if ch.OK != tc.ok || (tc.detail != "" && !strings.Contains(ch.Detail, tc.detail)) {
+				t.Errorf("got %+v", ch)
+			}
+		})
+	}
+}
+
+func TestDoctor_StaleReportContext(t *testing.T) {
+	c := doctorSetup(t)
+	writeDoctorReport(t, c, backup.Report{Warnings: []string{}, FinishedAt: doctorNow.Add(-20 * time.Minute)})
+	cs := doctorChecks(c, doctorNow)
+	logHint := "see " + filepath.Join(c.DataDir, "logs", "sync.log")
+	if ch := findCheck(t, cs, "last sync within"); !strings.Contains(ch.Detail, logHint) {
+		t.Errorf("age: %+v", ch)
+	}
+	for _, n := range []string{"last sync errors", "backup warnings"} {
+		if ch := findCheck(t, cs, n); !strings.Contains(ch.Detail, "(from a report 20m0s old)") {
+			t.Errorf("%s: %+v", n, ch)
+		}
+	}
+}
+
+func TestDoctor_ErrorsHintAndPlural(t *testing.T) {
+	c := doctorSetup(t)
+	writeDoctorReport(t, c, backup.Report{Errors: 1, Warnings: []string{"w"}, FinishedAt: doctorNow})
+	cs := doctorChecks(c, doctorNow)
+	e := findCheck(t, cs, "last sync errors")
+	if !strings.Contains(e.Detail, "1 error;") || !strings.Contains(e.Detail, "see "+filepath.Join(c.DataDir, "logs", "sync.log")) {
+		t.Errorf("errors: %+v", e)
+	}
+	if w := findCheck(t, cs, "backup warnings"); !strings.Contains(w.Detail, "1 warning;") {
+		t.Errorf("warnings: %+v", w)
+	}
+}
+
+func TestDoctor_NoReportMessages(t *testing.T) {
+	c := doctorSetup(t)
+	os.Remove(filepath.Join(c.DataDir, "last_sync.json"))
+	cs := doctorChecks(c, doctorNow)
+	if ch := findCheck(t, cs, "last sync within"); ch.Detail != "no sync yet; run seance sync" {
+		t.Errorf("age: %+v", ch)
+	}
+	for _, n := range []string{"last sync errors", "backup warnings"} {
+		if ch := findCheck(t, cs, n); ch.Detail != "no sync report" {
+			t.Errorf("%s: %+v", n, ch)
+		}
+	}
+}
+
+func TestDoctor_ZeroFinishedAt(t *testing.T) {
+	c := doctorSetup(t)
+	ch := ageCheck(t, c, time.Time{})
+	if ch.OK || ch.Detail != "no sync yet; run seance sync" {
 		t.Errorf("got %+v", ch)
 	}
 }

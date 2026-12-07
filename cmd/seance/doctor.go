@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/ksj000625/seance/internal/backup"
@@ -18,9 +19,10 @@ import (
 // maxSyncAge is how stale last_sync.json may be; launchd syncs every 5 minutes.
 const maxSyncAge = 15 * time.Minute
 
-// launchctlPrint is a variable so tests can replace it.
-var launchctlPrint = func() error {
-	return exec.Command("launchctl", "print", domain()+"/"+launchdLabel).Run()
+// launchctlPrint returns `launchctl print` output for the sync job; tests replace it (setLaunchd in doctor_test.go).
+var launchctlPrint = func() (string, error) {
+	out, err := exec.Command("launchctl", "print", domain()+"/"+launchdLabel).Output()
+	return string(out), err
 }
 
 type check struct {
@@ -29,14 +31,34 @@ type check struct {
 	Detail string
 }
 
-func rootCheck(name, path string) check {
-	if _, err := os.Stat(path); err != nil {
-		if os.IsNotExist(err) {
-			return check{name, true, "not found (tool not used)"}
+// hasBackups reports whether dir holds at least one regular file.
+func hasBackups(dir string) bool {
+	found := false
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || found {
+			return nil // unreadable entries are skipped; this is only a hint for the check
 		}
-		return check{name, false, err.Error()}
+		found = d.Type().IsRegular()
+		return nil
+	})
+	return found
+}
+
+// rootCheck compares the configured root with the current environment's default and with the disk.
+func rootCheck(name, root, def string, backups string) check {
+	if def != "" && filepath.Clean(root) != filepath.Clean(def) {
+		return check{name, false, fmt.Sprintf("differs from current environment (%s); re-run seance install", def)}
 	}
-	return check{name, true, path}
+	if _, err := os.Stat(root); err != nil {
+		if !os.IsNotExist(err) {
+			return check{name, false, err.Error()}
+		}
+		if hasBackups(backups) {
+			return check{name, false, "root missing but backups exist; re-run seance install"}
+		}
+		return check{name, true, "not found (tool not used)"}
+	}
+	return check{name, true, root}
 }
 
 func writableCheck(dir string) check {
@@ -44,8 +66,8 @@ func writableCheck(dir string) check {
 	if err != nil {
 		return check{"data dir writable", false, err.Error()}
 	}
-	f.Close()
-	os.Remove(f.Name())
+	f.Close()           // empty probe file; a close error cannot change the result
+	os.Remove(f.Name()) // best effort; a leftover empty probe is harmless
 	return check{"data dir writable", true, dir}
 }
 
@@ -88,6 +110,36 @@ func humanSize(n int64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+var (
+	programRe  = regexp.MustCompile(`(?m)^\s*program = (.+)$`)
+	exitCodeRe = regexp.MustCompile(`(?m)^\s*last exit code = (\d+)\s*$`)
+)
+
+// launchdCheck needs the job registered, its program on disk, and the last run (if any) to have exited 0.
+func launchdCheck(c source.Config) check {
+	const name = "launchd registered"
+	out, err := launchctlPrint()
+	if err != nil {
+		return check{name, false, "not registered; run seance install"}
+	}
+	if m := programRe.FindStringSubmatch(out); m != nil {
+		if _, err := os.Stat(m[1]); err != nil {
+			return check{name, false, fmt.Sprintf("program %s not found; re-run seance install", m[1])}
+		}
+	}
+	if m := exitCodeRe.FindStringSubmatch(out); m != nil && m[1] != "0" {
+		return check{name, false, fmt.Sprintf("last run exited %s; see %s", m[1], filepath.Join(c.DataDir, "logs", "sync.log"))}
+	}
+	return check{name, true, launchdLabel}
+}
+
 func driftCheck(c source.Config) check {
 	const name = "codex drift"
 	path := filepath.Join(c.DataDir, "state.db")
@@ -107,42 +159,57 @@ func driftCheck(c source.Config) check {
 		return check{name, false, err.Error()}
 	}
 	if len(w) > 0 {
-		return check{name, false, fmt.Sprintf("%d warnings; first: %s", len(w), w[0])}
+		return check{name, false, plural(len(w), "warning") + "; first: " + w[0]}
 	}
 	return check{name, true, "none"}
 }
 
 func doctorChecks(c source.Config, now time.Time) []check {
+	def, _ := source.DefaultConfig() // on error def is empty and the environment comparison is skipped
 	cfg := check{"config.json", true, filepath.Join(c.DataDir, "config.json")}
 	if _, err := os.Stat(cfg.Detail); err != nil {
 		cfg.OK, cfg.Detail = false, "missing; run seance install"
 	}
-	ld := check{"launchd registered", true, launchdLabel}
-	if err := launchctlPrint(); err != nil {
-		ld.OK, ld.Detail = false, fmt.Sprintf("%s not loaded: %v", launchdLabel, err)
-	}
+	ld := launchdCheck(c)
 
+	logHint := "see " + filepath.Join(c.DataDir, "logs", "sync.log")
 	age := check{"last sync within 15m", false, ""}
-	errs := check{"last sync errors", false, ""}
-	warn := check{"backup warnings", false, ""}
+	errs := check{"last sync errors", false, "no sync report"}
+	warn := check{"backup warnings", false, "no sync report"}
 	var r backup.Report
 	b, err := os.ReadFile(filepath.Join(c.DataDir, "last_sync.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &r)
 	}
-	if err != nil {
-		age.Detail, errs.Detail, warn.Detail = "last_sync.json: "+err.Error(), "no last sync report", "no last sync report"
-	} else {
+	switch {
+	case err != nil && os.IsNotExist(err):
+		age.Detail = "no sync yet; run seance sync"
+	case err != nil:
+		age.Detail = "last_sync.json: " + err.Error()
+	case r.FinishedAt.IsZero():
+		age.Detail = "no sync yet; run seance sync"
+	default:
 		d := now.Sub(r.FinishedAt)
-		age.OK, age.Detail = d <= maxSyncAge && d >= -time.Minute, fmt.Sprintf("finished %s ago", d.Round(time.Second))
+		age.OK = d <= maxSyncAge && d >= -time.Minute
+		age.Detail = fmt.Sprintf("finished %s ago", d.Round(time.Second))
 		if d < -time.Minute {
 			age.Detail = "last sync is in the future; check the clock"
 		}
-		errs.OK, errs.Detail = r.Errors == 0, fmt.Sprintf("%d errors", r.Errors)
-		warn.OK, warn.Detail = len(r.Warnings) == 0, fmt.Sprintf("%d warnings", len(r.Warnings))
+		stale := ""
+		if !age.OK {
+			age.Detail += "; " + logHint
+			stale = fmt.Sprintf(" (from a report %s old)", d.Round(time.Second))
+		}
+		errs.OK, errs.Detail = r.Errors == 0, plural(r.Errors, "error")
+		if !errs.OK {
+			errs.Detail += "; " + logHint
+		}
+		errs.Detail += stale
+		warn.OK, warn.Detail = len(r.Warnings) == 0, plural(len(r.Warnings), "warning")
 		if len(r.Warnings) > 0 {
 			warn.Detail += "; first: " + r.Warnings[0]
 		}
+		warn.Detail += stale
 	}
 
 	size := check{"backup size", true, ""}
@@ -154,8 +221,8 @@ func doctorChecks(c source.Config, now time.Time) []check {
 
 	return []check{
 		cfg,
-		rootCheck("claude root", c.ClaudeRoot),
-		rootCheck("codex root", c.CodexRoot),
+		rootCheck("claude root", c.ClaudeRoot, def.ClaudeRoot, filepath.Join(c.DataDir, "backups", string(source.Claude))),
+		rootCheck("codex root", c.CodexRoot, def.CodexRoot, filepath.Join(c.DataDir, "backups", string(source.Codex))),
 		writableCheck(c.DataDir),
 		ld, age, errs, warn, size,
 		driftCheck(c),
