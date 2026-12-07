@@ -1,0 +1,8 @@
+body { font-family: system-ui, sans-serif; margin: 0; }
+header { display: flex; gap: 1em; align-items: center; padding: .5em 1em; border-bottom: 1px solid #ccc; }
+header form { margin: 0; }
+main { display: flex; gap: 1em; padding: 1em; }
+nav { min-width: 16em; }
+section { flex: 1; min-width: 0; }
+pre { white-space: pre-wrap; word-break: break-word; }
+form.inline { display: inline; }

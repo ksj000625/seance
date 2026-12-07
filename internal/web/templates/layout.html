@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>seance</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header>
+<a href="/">seance</a>
+<form action="/search" method="get"><input type="search" name="q" placeholder="search" value="{{block "query" .}}{{end}}"></form>
+</header>
+<main>{{template "content" .}}</main>
+</body>
+</html>

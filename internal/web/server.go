@@ -2,13 +2,276 @@
 package web
 
 import (
+	"bytes"
+	"crypto/subtle"
+	"embed"
+	"errors"
+	"html/template"
+	"io"
+	"io/fs"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/ksj000625/seance/internal/index"
+	"github.com/ksj000625/seance/internal/restore"
 	"github.com/ksj000625/seance/internal/source"
 )
 
+const cookieName = "seance_token"
+
+//go:embed templates static
+var assets embed.FS
+
+var pages = func() map[string]*template.Template {
+	funcs := template.FuncMap{"pathesc": url.PathEscape}
+	m := map[string]*template.Template{}
+	for _, p := range []string{"list", "search", "session"} {
+		m[p] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(assets, "templates/layout.html", "templates/"+p+".html"))
+	}
+	return m
+}()
+
+type server struct {
+	db    *index.DB
+	c     source.Config
+	token string
+}
+
 // Handler serves the UI. Requests need the token and Host must equal host.
 func Handler(db *index.DB, c source.Config, token, host string) http.Handler {
-	panic("not implemented (Task 11)")
+	s := &server{db, c, token}
+	static, err := fs.Sub(assets, "static")
+	if err != nil {
+		panic(err) // the embed pattern guarantees the directory
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.list)
+	mux.HandleFunc("GET /search", s.search)
+	mux.HandleFunc("GET /s/{key}", s.session)
+	mux.HandleFunc("GET /s/{key}/raw", s.raw)
+	mux.HandleFunc("POST /s/{key}/restore", s.restore)
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Content-Type-Options", "nosniff")
+		// Host check first: it is what stops DNS rebinding from reaching the token check.
+		if r.Host != host {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		q := r.URL.Query()
+		if q.Has("t") {
+			if !s.match(q.Get("t")) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{Name: cookieName, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+			q.Del("t")
+			u := url.URL{Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: q.Encode()}
+			http.Redirect(w, r, u.RequestURI(), http.StatusFound)
+			return
+		}
+		if ck, err := r.Cookie(cookieName); err != nil || !s.match(ck.Value) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (s *server) match(v string) bool {
+	return subtle.ConstantTimeCompare([]byte(v), []byte(s.token)) == 1
+}
+
+func (s *server) render(w http.ResponseWriter, page string, data any) {
+	var b bytes.Buffer
+	if err := pages[page].Execute(&b, data); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	b.WriteTo(w)
+}
+
+type project struct {
+	CWD   string
+	Count int
+}
+
+func (s *server) list(w http.ResponseWriter, r *http.Request) {
+	deleted := r.URL.Query().Get("deleted") == "1"
+	all, err := s.db.List(index.ListFilter{DeletedOnly: deleted})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	counts := map[string]int{}
+	for _, x := range all {
+		counts[x.CWD]++
+	}
+	var projects []project
+	for cwd, n := range counts {
+		projects = append(projects, project{cwd, n})
+	}
+	sort.Slice(projects, func(i, j int) bool { return projects[i].CWD < projects[j].CWD })
+	sel := r.URL.Query().Get("project")
+	sessions := all
+	if sel != "" {
+		sessions = nil
+		for _, x := range all {
+			if x.CWD == sel {
+				sessions = append(sessions, x)
+			}
+		}
+	}
+	s.render(w, "list", map[string]any{"Projects": projects, "Sessions": sessions, "Project": sel, "Deleted": deleted})
+}
+
+const searchLimit = 50
+
+func (s *server) search(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	hits, err := s.db.Search(q, searchLimit)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	s.render(w, "search", map[string]any{"Query": q, "Hits": hits})
+}
+
+// lookup loads the session named in the path, writing 404 or 500 when it cannot.
+func (s *server) lookup(w http.ResponseWriter, r *http.Request) (index.SessionRow, bool) {
+	sess, err := s.db.Session(r.PathValue("key"))
+	if errors.Is(err, index.ErrNotFound) {
+		http.NotFound(w, r)
+		return sess, false
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return sess, false
+	}
+	return sess, true
+}
+
+type rawFile struct {
+	Name string
+	path string
+	prev bool
+}
+
+// rawFiles lists the session's backups followed by each one's previous generations.
+// The raw view addresses them by index only, so no client input ever becomes a path.
+func (s *server) rawFiles(key string) ([]rawFile, error) {
+	files, err := s.db.Files(key)
+	if err != nil {
+		return nil, err
+	}
+	var out []rawFile
+	for _, f := range files {
+		p := filepath.Join(s.c.DataDir, "backups", filepath.FromSlash(f.BackupPath))
+		out = append(out, rawFile{Name: filepath.Base(p), path: p})
+		// ReadDir and a name prefix, not Glob: backup paths may contain glob metacharacters.
+		dir, base := filepath.Dir(p), source.SourceRel(filepath.Base(p))
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range ents {
+			if n := e.Name(); strings.HasPrefix(n, base+".prev-") || strings.HasPrefix(n, base+".gz.prev-") {
+				out = append(out, rawFile{Name: n, path: filepath.Join(dir, n), prev: true})
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *server) session(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.lookup(w, r)
+	if !ok {
+		return
+	}
+	kids, err := s.db.Children(sess.Key)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	raws, err := s.rawFiles(sess.Key)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	hasPrev := false
+	for _, f := range raws {
+		hasPrev = hasPrev || f.prev
+	}
+	if !hasPrev {
+		raws = nil
+	}
+	var tr bytes.Buffer
+	if err := index.WriteTranscript(s.c, sess, &tr); err != nil {
+		tr.WriteString("\n(could not read transcript: " + err.Error() + ")\n")
+	}
+	s.render(w, "session", map[string]any{
+		"S": sess, "Children": kids, "Raw": raws, "Transcript": tr.String(),
+		"Resume": restore.ShellLine(sess), "CanRestore": restore.CanRestore(sess), "Token": s.token,
+	})
+}
+
+func (s *server) raw(w http.ResponseWriter, r *http.Request) {
+	g, err := strconv.Atoi(r.URL.Query().Get("g"))
+	if err != nil {
+		http.Error(w, "bad generation", http.StatusBadRequest)
+		return
+	}
+	sess, ok := s.lookup(w, r)
+	if !ok {
+		return
+	}
+	raws, err := s.rawFiles(sess.Key)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if g < 0 || g >= len(raws) {
+		http.NotFound(w, r)
+		return
+	}
+	rc, err := source.OpenBackup(raws[g].path)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	io.Copy(w, rc) // headers are sent; a mid-stream error can only cut the response short
+}
+
+func (s *server) restore(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<16)
+	if !s.match(r.PostFormValue("token")) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	key := r.PathValue("key")
+	_, err := restore.Restore(s.db, s.c, key)
+	switch {
+	case errors.Is(err, index.ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(err, restore.ErrSourcePresent):
+		http.Error(w, "restore: the session file still exists; nothing was written. Resume it instead.", http.StatusConflict)
+	case errors.Is(err, restore.ErrUnsupported):
+		http.Error(w, "restore: "+err.Error(), http.StatusBadRequest)
+	case err != nil:
+		http.Error(w, "restore: "+err.Error()+"\nFix the cause and retry; files already restored are skipped.", http.StatusInternalServerError)
+	default:
+		http.Redirect(w, r, "/s/"+url.PathEscape(key), http.StatusSeeOther)
+	}
 }

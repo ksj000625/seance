@@ -1,0 +1,19 @@
+{{define "content"}}
+<nav>
+<form action="/" method="get">
+{{if .Project}}<input type="hidden" name="project" value="{{.Project}}">{{end}}
+<label><input type="checkbox" name="deleted" value="1"{{if .Deleted}} checked{{end}}> Deleted only</label>
+<button type="submit">Filter</button>
+</form>
+<ul>
+<li><a href="/?{{if .Deleted}}deleted=1{{end}}">All projects</a></li>
+{{range .Projects}}<li><a href="/?project={{.CWD}}{{if $.Deleted}}&amp;deleted=1{{end}}">{{or .CWD "(no cwd)"}}</a> ({{.Count}})</li>
+{{end}}</ul>
+</nav>
+<section>
+<ul>
+{{range .Sessions}}<li><a href="/s/{{pathesc .Key}}">{{or .Title .NativeID}}</a> <small>{{.Harness}} · {{.LastActivity}}{{if not .SourcePresent}} · ⚠ deleted{{end}}</small></li>
+{{else}}<li>No sessions.</li>
+{{end}}</ul>
+</section>
+{{end}}

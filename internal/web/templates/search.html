@@ -1,0 +1,9 @@
+{{define "query"}}{{.Query}}{{end}}
+{{define "content"}}
+<section>
+<ul>
+{{range .Hits}}<li><a href="/s/{{pathesc .Session.Key}}">{{or .Session.Title .Session.NativeID}}</a> <small>{{.Session.Harness}} · {{.Session.CWD}}{{if not .Session.SourcePresent}} · ⚠ deleted{{end}}</small><br><small>{{.Snippet}}</small></li>
+{{else}}<li>No results.</li>
+{{end}}</ul>
+</section>
+{{end}}

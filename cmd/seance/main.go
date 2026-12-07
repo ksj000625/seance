@@ -31,7 +31,7 @@ const usage = `usage: seance <command> [args]
   show        print transcript <key>
   resume      continue a session where it was <key>
   restore     restore a deleted session to its original path <key>
-  ui          local web UI
+  ui          local web UI (127.0.0.1 only, Ctrl-C to stop)
   doctor      health check
 `
 
@@ -46,9 +46,4 @@ func main() {
 		os.Exit(2)
 	}
 	os.Exit(run(os.Args[2:]))
-}
-
-func notImplemented(task string) int {
-	fmt.Fprintf(os.Stderr, "not implemented (%s)\n", task)
-	return 1
 }

@@ -1,0 +1,18 @@
+{{define "content"}}
+<section>
+<h1>{{or .S.Title .S.NativeID}}</h1>
+<p>{{.S.Harness}} · {{.S.CWD}}</p>
+<p>{{.S.StartedAt}} ~ {{.S.LastActivity}}{{if not .S.SourcePresent}} · ⚠ source deleted ({{.S.MissingSince}}){{end}}</p>
+<p>
+<button type="button" class="copy" data-copy="{{.Resume}}">Copy resume command</button>
+{{if .CanRestore}}<form class="inline" action="/s/{{pathesc .S.Key}}/restore" method="post"><input type="hidden" name="token" value="{{.Token}}"><button type="submit">Restore</button></form>{{end}}
+</p>
+{{if .Children}}<details><summary>{{len .Children}} subagents</summary><ul>
+{{range .Children}}<li><a href="/s/{{pathesc .Key}}">{{or .Title .NativeID}}</a></li>
+{{end}}</ul></details>{{end}}
+{{if .Raw}}<details><summary>Raw files and previous generations</summary><ul>
+{{range $i, $f := .Raw}}<li><a href="/s/{{pathesc $.S.Key}}/raw?g={{$i}}">{{$f.Name}}</a></li>
+{{end}}</ul></details>{{end}}
+<pre>{{.Transcript}}</pre>
+</section>
+{{end}}
