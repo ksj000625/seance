@@ -23,18 +23,18 @@ func eq(a, b []string) bool {
 }
 
 func TestBuildTree_CompressesAndSums(t *testing.T) {
-	got := buildTree(map[string]int{"/Users/me/app": 2, "/Users/me/infra": 3, "": 4}, "", false)
+	got := buildTree(map[string]int{"/srv/me/app": 2, "/srv/me/infra": 3, "": 4}, "", false)
 	if len(got) != 1 {
 		t.Fatalf("roots = %v", labels(got))
 	}
 	r := got[0]
-	if r.Label != "/Users/me" || r.Count != 5 || r.IsCWD {
+	if r.Label != "/srv/me" || r.Count != 5 || r.IsCWD {
 		t.Errorf("root = %+v", *r)
 	}
 	if !eq(labels(r.Children), []string{"app", "infra"}) {
 		t.Fatalf("children = %v", labels(r.Children))
 	}
-	if a := r.Children[0]; !a.IsCWD || a.CWD != "/Users/me/app" || a.Count != 2 {
+	if a := r.Children[0]; !a.IsCWD || a.CWD != "/srv/me/app" || a.Count != 2 {
 		t.Errorf("app = %+v", *a)
 	}
 }
