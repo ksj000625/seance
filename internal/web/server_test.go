@@ -166,6 +166,31 @@ func TestUI_WrongHostForbidden(t *testing.T) {
 	wantCode(t, w, 403)
 }
 
+func TestUI_WrongHostWithTokenForbidden(t *testing.T) {
+	f := setup(t)
+	req := httptest.NewRequest("GET", "/?t="+tok, nil)
+	req.Host = "evil.com"
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, req)
+	wantCode(t, w, 403)
+	if sc := w.Header().Get("Set-Cookie"); sc != "" {
+		t.Errorf("Set-Cookie on wrong host: %q", sc)
+	}
+}
+
+func TestUI_TokenRedirectStaysLocal(t *testing.T) {
+	f := setup(t)
+	req := httptest.NewRequest("GET", "/?t="+tok, nil)
+	req.Host = host
+	req.URL.Path = "//evil.com"
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, req)
+	wantCode(t, w, http.StatusFound)
+	if loc := w.Header().Get("Location"); !strings.HasPrefix(loc, "/") || strings.HasPrefix(loc, "//") {
+		t.Errorf("Location = %q", loc)
+	}
+}
+
 func TestUI_SecurityHeaders(t *testing.T) {
 	f := setup(t)
 	for _, w := range []*httptest.ResponseRecorder{f.do(t, "GET", "/", false, nil), f.get(t, "/")} {
@@ -242,7 +267,7 @@ func TestUI_EscapesTranscript(t *testing.T) {
 func TestUI_GzTranscriptAndPrevLink(t *testing.T) {
 	f := setup(t)
 	f.session(t, mainRel+".gz", gz(jsonl("/Users/me/app", "current generation")), true)
-	write(t, f.c.BackupPath(source.Claude, mainRel+".gz.prev-20260101T000000-1"), gz("old generation bytes\n"))
+	write(t, f.c.BackupPath(source.Claude, mainRel+".gz.prev-20260101T000000-1"), gz("<!DOCTYPE html><script>alert(1)</script>\n"))
 	w := f.get(t, detail(key1))
 	wantCode(t, w, 200)
 	body := w.Body.String()
@@ -255,11 +280,15 @@ func TestUI_GzTranscriptAndPrevLink(t *testing.T) {
 	}
 	w = f.get(t, link)
 	wantCode(t, w, 200)
-	if w.Body.String() != "old generation bytes\n" {
+	if w.Body.String() != "<!DOCTYPE html><script>alert(1)</script>\n" {
 		t.Errorf("raw = %q", w.Body.String())
 	}
+	// HTML-looking bytes: without an explicit type, Go would sniff text/html.
 	if ct := w.Header().Get("Content-Type"); ct != "text/plain; charset=utf-8" {
 		t.Errorf("Content-Type = %q", ct)
+	}
+	if w.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Error("raw lacks nosniff")
 	}
 	w = f.get(t, detail(key1)+"/raw?g=0")
 	wantCode(t, w, 200)
@@ -327,4 +356,33 @@ func TestUI_StaticServed(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "clipboard") {
 		t.Errorf("app.js = %q", w.Body.String())
 	}
+}
+
+func TestUI_NoCWDFilter(t *testing.T) {
+	f := setup(t)
+	const uuid2 = "22222222-2222-4222-8222-222222222222"
+	write(t, f.c.BackupPath(source.Claude, proj+"/"+uuid2+".jsonl"),
+		`{"type":"user","sessionId":"`+uuid2+`","timestamp":"2026-01-03T01:00:00Z","message":{"role":"user","content":"cwdless task"}}`+"\n")
+	f.session(t, mainRel, jsonl("/Users/me/app", "app task"), true)
+	body := f.get(t, "/?project=").Body.String()
+	if !strings.Contains(body, "cwdless task") || strings.Contains(body, "app task</a>") {
+		t.Errorf("?project= should list only sessions without cwd: %s", body)
+	}
+	if body := f.get(t, "/").Body.String(); !strings.Contains(body, "app task</a>") || !strings.Contains(body, "cwdless task</a>") {
+		t.Errorf("unfiltered list incomplete: %s", body)
+	}
+}
+
+func TestUI_MissingBackupDirStillRenders(t *testing.T) {
+	f := setup(t)
+	f.session(t, mainRel, jsonl("/Users/me/app", "vanished backup"), true)
+	if err := os.RemoveAll(filepath.Dir(f.c.BackupPath(source.Claude, mainRel))); err != nil {
+		t.Fatal(err)
+	}
+	w := f.get(t, detail(key1))
+	wantCode(t, w, 200)
+	if !strings.Contains(w.Body.String(), "could not read transcript") {
+		t.Errorf("body: %s", w.Body.String())
+	}
+	wantCode(t, f.get(t, detail(key1)+"/raw?g=0"), 404)
 }

@@ -76,7 +76,11 @@ func Handler(db *index.DB, c source.Config, token, host string) http.Handler {
 			http.SetCookie(w, &http.Cookie{Name: cookieName, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 			q.Del("t")
 			u := url.URL{Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: q.Encode()}
-			http.Redirect(w, r, u.RequestURI(), http.StatusFound)
+			loc := u.RequestURI()
+			if strings.HasPrefix(loc, "//") { // "//host" would be a protocol-relative redirect off this server
+				loc = "/" + strings.TrimLeft(loc, "/")
+			}
+			http.Redirect(w, r, loc, http.StatusFound)
 			return
 		}
 		if ck, err := r.Cookie(cookieName); err != nil || !s.match(ck.Value) {
@@ -122,9 +126,10 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 		projects = append(projects, project{cwd, n})
 	}
 	sort.Slice(projects, func(i, j int) bool { return projects[i].CWD < projects[j].CWD })
-	sel := r.URL.Query().Get("project")
+	// Has, not Get: "?project=" selects sessions with no cwd.
+	sel, has := r.URL.Query().Get("project"), r.URL.Query().Has("project")
 	sessions := all
-	if sel != "" {
+	if has {
 		sessions = nil
 		for _, x := range all {
 			if x.CWD == sel {
@@ -132,7 +137,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.render(w, "list", map[string]any{"Projects": projects, "Sessions": sessions, "Project": sel, "Deleted": deleted})
+	s.render(w, "list", map[string]any{"Projects": projects, "Sessions": sessions, "Project": sel, "HasProject": has, "Deleted": deleted})
 }
 
 const searchLimit = 50
@@ -181,6 +186,9 @@ func (s *server) rawFiles(key string) ([]rawFile, error) {
 		// ReadDir and a name prefix, not Glob: backup paths may contain glob metacharacters.
 		dir, base := filepath.Dir(p), source.SourceRel(filepath.Base(p))
 		ents, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) { // backup gone: no generations to list, the transcript shows the error
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -245,6 +253,10 @@ func (s *server) raw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rc, err := source.OpenBackup(raws[g].path)
+	if errors.Is(err, fs.ErrNotExist) {
+		http.NotFound(w, r)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

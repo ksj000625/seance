@@ -50,7 +50,7 @@ func runUI(args []string) int {
 	url := "http://" + host + "/?t=" + token
 	fmt.Println("seance ui:", url)
 	fmt.Println("press Ctrl-C to stop")
-	if err := exec.Command("open", url).Start(); err != nil {
+	if err := exec.Command("open", url).Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "ui: could not open a browser, open the URL above:", err)
 	}
 
@@ -58,15 +58,20 @@ func runUI(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// Serve blocks, so the signal wait needs its own goroutine to call Shutdown.
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		srv.Shutdown(sctx) // on timeout Serve has already returned; exiting drops the rest
+		// Shutdown waits for in-flight requests (a restore cleans up its temp file); after the
+		// timeout the remaining ones are dropped when the process exits.
+		srv.Shutdown(sctx)
 	}()
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintln(os.Stderr, "ui:", err)
 		return 1
 	}
+	<-done // Serve returns as soon as Shutdown starts; keep the DB open until handlers finish
 	return 0
 }

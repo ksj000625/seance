@@ -1,7 +1,7 @@
 {{define "content"}}
 <nav>
 <form action="/" method="get">
-{{if .Project}}<input type="hidden" name="project" value="{{.Project}}">{{end}}
+{{if .HasProject}}<input type="hidden" name="project" value="{{.Project}}">{{end}}
 <label><input type="checkbox" name="deleted" value="1"{{if .Deleted}} checked{{end}}> Deleted only</label>
 <button type="submit">Filter</button>
 </form>
