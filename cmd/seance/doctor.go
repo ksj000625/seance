@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -48,25 +49,30 @@ func writableCheck(dir string) check {
 	return check{"data dir writable", true, dir}
 }
 
-func backupSize(dir string) (int64, error) {
-	var n int64
-	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+// backupSize sums regular file sizes. Unreadable entries are skipped and the first such error is
+// returned as partial, so the total stays informational instead of failing.
+func backupSize(dir string) (n int64, partial error) {
+	note := func(err error) {
+		if err != nil && !os.IsNotExist(err) && partial == nil {
+			partial = err
+		}
+	}
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
+			note(err)
+			return nil
 		}
 		if d.Type().IsRegular() {
 			info, err := d.Info()
 			if err != nil {
-				return err
+				note(err)
+				return nil
 			}
 			n += info.Size()
 		}
 		return nil
 	})
-	return n, err
+	return n, partial
 }
 
 func humanSize(n int64) string {
@@ -128,7 +134,10 @@ func doctorChecks(c source.Config, now time.Time) []check {
 		age.Detail, errs.Detail, warn.Detail = "last_sync.json: "+err.Error(), "no last sync report", "no last sync report"
 	} else {
 		d := now.Sub(r.FinishedAt)
-		age.OK, age.Detail = d <= maxSyncAge, fmt.Sprintf("finished %s ago", d.Round(time.Second))
+		age.OK, age.Detail = d <= maxSyncAge && d >= -time.Minute, fmt.Sprintf("finished %s ago", d.Round(time.Second))
+		if d < -time.Minute {
+			age.Detail = "last sync is in the future; check the clock"
+		}
 		errs.OK, errs.Detail = r.Errors == 0, fmt.Sprintf("%d errors", r.Errors)
 		warn.OK, warn.Detail = len(r.Warnings) == 0, fmt.Sprintf("%d warnings", len(r.Warnings))
 		if len(r.Warnings) > 0 {
@@ -137,11 +146,10 @@ func doctorChecks(c source.Config, now time.Time) []check {
 	}
 
 	size := check{"backup size", true, ""}
-	n, err := backupSize(filepath.Join(c.DataDir, "backups"))
-	if err != nil {
-		size.OK, size.Detail = false, err.Error()
-	} else {
-		size.Detail = fmt.Sprintf("%s (%d bytes)", humanSize(n), n)
+	n, partial := backupSize(filepath.Join(c.DataDir, "backups"))
+	size.Detail = fmt.Sprintf("%s (%d bytes)", humanSize(n), n)
+	if partial != nil {
+		size.Detail += "; partial: " + partial.Error()
 	}
 
 	return []check{
@@ -154,19 +162,24 @@ func doctorChecks(c source.Config, now time.Time) []check {
 	}
 }
 
+// printChecks writes one line per check and returns 1 if any failed, else 0.
+func printChecks(w io.Writer, cs []check) int {
+	code := 0
+	for _, ch := range cs {
+		mark := "✓"
+		if !ch.OK {
+			mark, code = "✗", 1
+		}
+		fmt.Fprintf(w, "%s %s — %s\n", mark, ch.Name, ch.Detail)
+	}
+	return code
+}
+
 func runDoctor(args []string) int {
 	c, err := loadConfig()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "doctor:", err)
 		return 1
 	}
-	code := 0
-	for _, ch := range doctorChecks(c, time.Now()) {
-		mark := "✓"
-		if !ch.OK {
-			mark, code = "✗", 1
-		}
-		fmt.Printf("%s %s — %s\n", mark, ch.Name, ch.Detail)
-	}
-	return code
+	return printChecks(os.Stdout, doctorChecks(c, time.Now()))
 }
