@@ -6,3 +6,5 @@ nav { min-width: 16em; }
 section { flex: 1; min-width: 0; }
 pre { white-space: pre-wrap; word-break: break-word; }
 form.inline { display: inline; }
+nav ul { list-style: none; padding-left: 0; }
+.tree ul { padding-left: 1em; }

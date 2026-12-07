@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -105,11 +104,6 @@ func (s *server) render(w http.ResponseWriter, page string, data any) {
 	b.WriteTo(w)
 }
 
-type project struct {
-	CWD   string
-	Count int
-}
-
 func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	deleted := r.URL.Query().Get("deleted") == "1"
 	all, err := s.db.List(index.ListFilter{DeletedOnly: deleted})
@@ -121,11 +115,6 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	for _, x := range all {
 		counts[x.CWD]++
 	}
-	var projects []project
-	for cwd, n := range counts {
-		projects = append(projects, project{cwd, n})
-	}
-	sort.Slice(projects, func(i, j int) bool { return projects[i].CWD < projects[j].CWD })
 	// Has, not Get: "?project=" selects sessions with no cwd.
 	sel, has := r.URL.Query().Get("project"), r.URL.Query().Has("project")
 	sessions := all
@@ -137,7 +126,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.render(w, "list", map[string]any{"Projects": projects, "Sessions": sessions, "Project": sel, "HasProject": has, "Deleted": deleted})
+	s.render(w, "list", map[string]any{"Tree": buildTree(counts, sel, deleted), "NoCWD": counts[""], "Sessions": sessions, "Project": sel, "HasProject": has, "Deleted": deleted})
 }
 
 const searchLimit = 50

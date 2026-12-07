@@ -50,8 +50,10 @@ func setup(t *testing.T) *fixture {
 	return &fixture{c, db, Handler(db, c, tok, host)}
 }
 
-func jsonl(cwd, text string) string {
-	return `{"type":"user","sessionId":"` + uuid1 + `","cwd":"` + cwd + `","timestamp":"2026-01-02T01:00:00Z","message":{"role":"user","content":"` + text + `"}}` + "\n"
+func jsonl(cwd, text string) string { return jsonlID(uuid1, cwd, text) }
+
+func jsonlID(id, cwd, text string) string {
+	return `{"type":"user","sessionId":"` + id + `","cwd":"` + cwd + `","timestamp":"2026-01-02T01:00:00Z","message":{"role":"user","content":"` + text + `"}}` + "\n"
 }
 
 func gz(s string) string {
@@ -385,4 +387,43 @@ func TestUI_MissingBackupDirStillRenders(t *testing.T) {
 		t.Errorf("body: %s", w.Body.String())
 	}
 	wantCode(t, f.get(t, detail(key1)+"/raw?g=0"), 404)
+}
+
+// tree indexes one session per cwd; uuids are derived from the position.
+func (f *fixture) tree(t *testing.T, cwds ...string) {
+	t.Helper()
+	for i, cwd := range cwds {
+		id := strings.Repeat(string(rune('a'+i)), 8) + "-0000-4000-8000-000000000000"
+		write(t, f.c.BackupPath(source.Claude, proj+"/"+id+".jsonl"), jsonlID(id, cwd, "task "+cwd))
+	}
+	if _, err := f.db.Update(f.c, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUI_TreeOpensSelectedPath(t *testing.T) {
+	f := setup(t)
+	f.tree(t, "/Users/me/app", "/Users/me/infra/a", "/Users/me/infra/b", "/srv/one", "/srv/two")
+	body := f.get(t, "/?project="+url.QueryEscape("/Users/me/infra/a")).Body.String()
+	if n := strings.Count(body, "<details open>"); n != 2 {
+		t.Errorf("open details = %d, want 2: %s", n, body)
+	}
+	if n := strings.Count(body, "<details>"); n != 1 {
+		t.Errorf("closed details = %d, want 1 (/srv): %s", n, body)
+	}
+	if !strings.Contains(body, `href="/?project=%2fUsers%2fme%2finfra%2fa"`) {
+		t.Errorf("no cwd link: %s", body)
+	}
+	if body := f.get(t, "/").Body.String(); strings.Contains(body, "<details open>") {
+		t.Errorf("open without selection: %s", body)
+	}
+}
+
+func TestUI_TreeEscapesLabels(t *testing.T) {
+	f := setup(t)
+	f.tree(t, "/Users/me/<script>x", "/Users/me/app")
+	body := f.get(t, "/").Body.String()
+	if strings.Contains(body, "<script>") || !strings.Contains(body, "&lt;script&gt;x") {
+		t.Errorf("label not escaped: %s", body)
+	}
 }
