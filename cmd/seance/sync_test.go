@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,11 +34,42 @@ func TestRunSync_IndexFailureKeepsExitZero(t *testing.T) {
 	if code := runSync(nil); code != 0 {
 		t.Errorf("runSync = %d, want 0", code)
 	}
-	if _, err := os.Stat(filepath.Join(c.DataDir, "last_sync.json")); err != nil {
-		t.Errorf("last_sync.json: %v", err)
+	b, err := os.ReadFile(filepath.Join(c.DataDir, "last_sync.json"))
+	var r syncReport
+	if err == nil {
+		err = json.Unmarshal(b, &r)
+	}
+	if err != nil || r.IndexError == "" {
+		t.Errorf("last_sync.json: IndexError=%q err=%v", r.IndexError, err)
 	}
 	if code := runReindex(nil); code != 1 {
 		t.Errorf("runReindex = %d, want 1", code)
+	}
+}
+
+func TestRunSync_RecordsUnreadableBackups(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	c := homeConfig(t)
+	p := c.BackupPath(source.Claude, "-Users-me-app/11111111-1111-4111-8111-111111111111.jsonl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("{}\n"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(p, 0o644) })
+	if code := runSync(nil); code != 0 {
+		t.Fatalf("runSync = %d", code)
+	}
+	b, err := os.ReadFile(filepath.Join(c.DataDir, "last_sync.json"))
+	var r syncReport
+	if err == nil {
+		err = json.Unmarshal(b, &r)
+	}
+	if err != nil || r.IndexUnreadable != 1 || r.IndexError != "" {
+		t.Errorf("last_sync.json: %+v err=%v", r, err)
 	}
 }
 
@@ -53,7 +85,7 @@ func TestIndexBackups(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, log bytes.Buffer
-	if err := indexBackups(c, true, &out, &log); err != nil {
+	if _, err := indexBackups(c, true, &out, &log); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(out.String(), "index: parsed=1 failed=0 in ") {

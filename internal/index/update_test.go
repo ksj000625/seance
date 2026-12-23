@@ -193,7 +193,7 @@ func TestUpdate_ParseFailureKeepsGoing(t *testing.T) {
 	putBackup(t, c, source.Claude, broken, "not json at all\n{{{\n")
 	putBackup(t, c, source.Claude, proj+"/"+uuid1+".jsonl", claudeJSONL(uuid1, "valid"))
 	r, err := db.Update(c, io.Discard)
-	if err != nil || r.Failed != 1 {
+	if err != nil || r.Failed != 1 || r.Unreadable != 0 { // a file with no session id is not a read failure
 		t.Fatalf("r=%+v err=%v", r, err)
 	}
 	if n := count(t, db, `SELECT count(*) FROM sessions`); n != 1 {
@@ -431,6 +431,27 @@ func TestUpdate_PaginatedDriftWarning(t *testing.T) {
 	}
 }
 
+func TestUpdate_DriftCheckFailureIsAWarning(t *testing.T) {
+	c, db := setup(t)
+	putBackup(t, c, source.Codex, codexA, codexJSONL("T1", "paginated", false))
+	write(t, filepath.Join(c.CodexRoot, "placeholder"), "")
+	mkSQLite(t, filepath.Join(c.CodexRoot, "thread_history_1.sqlite"), `CREATE TABLE other (x)`)
+	r := update(t, c, db)
+	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "codex drift check failed") {
+		t.Errorf("Warnings = %q", r.Warnings)
+	}
+}
+
+func TestUpdate_DriftCheckWithoutHistoryDB(t *testing.T) {
+	c, db := setup(t)
+	putBackup(t, c, source.Codex, codexA, codexJSONL("T1", "paginated", false))
+	write(t, filepath.Join(c.CodexRoot, "placeholder"), "") // root exists, thread_history_N.sqlite does not
+	r := update(t, c, db)
+	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "codex drift check failed") {
+		t.Errorf("Warnings = %q", r.Warnings)
+	}
+}
+
 func TestUpdate_WalkErrorDeletesNothing(t *testing.T) {
 	c, db := setup(t)
 	a := "-Users-me-a/" + uuid1 + ".jsonl"
@@ -526,8 +547,8 @@ func TestUpdate_ReadErrorKeepsRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(p, 0o644) })
-	if r := update(t, c, db); r.Failed != 1 {
-		t.Errorf("Failed = %d", r.Failed)
+	if r := update(t, c, db); r.Failed != 1 || r.Unreadable != 1 {
+		t.Errorf("Failed = %d, Unreadable = %d", r.Failed, r.Unreadable)
 	}
 	var key sql.NullString
 	var size int64
