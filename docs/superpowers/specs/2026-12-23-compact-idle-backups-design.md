@@ -35,13 +35,15 @@ The design doc §7 flowchart and the package comment in `internal/backup/syncfil
 
 **Steps for one file**, in this order:
 1. Free-space check for the `.gz` (conservatively, as if it were as large as `dst`).
-2. Write `dst.gz` through the existing temp-file path (`writeTmp`: temp in the same directory, fsync, rename, directory fsync). The gzip header comment is `gzComment` of `dst` itself (`dst` equals the source's first `size` bytes, so a later `syncGz` sees "unchanged" while the source stays idle). Stamp mtime with t0 as every write does.
-3. Reopen `dst.gz`, decompress it fully, and compare it byte for byte with `dst` (streaming, also checking lengths). On any mismatch or read error: remove the new `dst.gz` (it is ours and `dst` is intact), report an error, keep `dst`.
+2. Write the gzip copy to a temp file in the same directory and fsync it (`writeTmpChecked`). The gzip header comment is `gzComment` of `dst` itself (`dst` equals the source's first `size` bytes, so a later `syncGz` sees "unchanged" while the source stays idle). Stamp mtime with t0 as every write does. Refuse to start if `dst.gz` already exists, since the rename would replace it.
+3. Before the rename, decompress the temp file fully and compare it byte for byte with `dst` (streaming, also checking lengths). On any mismatch or read error: remove only the temp file, report an error, keep `dst`; `dst.gz` is never created. Only a match is renamed to `dst.gz`, followed by a directory fsync.
 4. Remove the `dst` name and fsync the directory.
 
-A test hook between steps 2 and 4 (like `afterRename`) lets tests stop the run there.
+A test hook between steps 3 and 4 (like `afterRename`) lets tests stop the run there.
 
-**Crash between steps 2 and 4.** Both `dst` and `dst.gz` exist. Today `SyncFile` treats that as "a resume stopped half way": it links `dst.gz` to a `.gz.prev-*` generation and removes the `dst.gz` name. That is safe but leaves a fake previous generation. New rule in that branch, checked first: if `dst.gz`'s header comment equals `gzComment(dst)` and a full decompression of `dst.gz` equals `dst`, finish the compaction (remove `dst`) and continue as the gz-only case. Otherwise keep today's behavior.
+**Crash between steps 3 and 4.** Both `dst` and `dst.gz` exist. Today `SyncFile` treats that as "a resume stopped half way": it links `dst.gz` to a `.gz.prev-*` generation and removes the `dst.gz` name. That is safe but leaves a fake previous generation. New rule in that branch, checked first: if `dst.gz`'s header comment equals `gzComment(dst)` and a full decompression of `dst.gz` equals `dst`, finish the compaction (remove `dst`) and continue as the gz-only case. Otherwise keep today's behavior.
+
+`SyncFile` only sees files whose source still exists. When the source is gone, the compaction pass runs the same finish check on an idle raw backup that has a `dst.gz`: on a match it removes `dst` and counts the file in `Compacted` (and against the budget); otherwise it leaves both files and counts nothing. A live source's pair is left to `SyncFile`, which runs earlier in the same sync.
 
 **Budget.** At most 256 MiB of raw input per run, counted before each file; one file larger than the budget is still compacted when it is the first of the run. On this machine the initial backlog takes about 45 runs (under 4 hours at the 5-minute interval).
 
@@ -53,6 +55,8 @@ A test hook between steps 2 and 4 (like `afterRename`) lets tests stop the run t
 
 - A compacted session that resumes goes through today's `syncGz`: `dst.gz` is kept as a `.gz.prev-*` generation and the full source is copied raw. The old bytes are stored twice until a later compaction of the raw copy; the UI shows one extra previous generation. Accepted: rare (a resume after 7+ idle days) and safe.
 - The candidate check costs one `stat` of the source per raw backup per run; the pass stops at the budget.
+- Each resume after compaction adds one `.gz.prev-*` generation, so a session resumed many times after 7+ idle days can reach the generation warning (more than 10).
+- On low disk the pass stops at the first skipped file, so `Skipped` counts one file, not the whole backlog.
 
 ## Left to the builder
 
