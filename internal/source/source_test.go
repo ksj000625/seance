@@ -2,10 +2,12 @@ package source
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -123,6 +125,50 @@ func TestEnumerate_SymlinkedRoot(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestEnumerate_UnreadableDirSkipped(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	c := tempConfig(t)
+	touch(t, c.ClaudeRoot, "ok/aaa.jsonl")
+	touch(t, c.ClaudeRoot, "locked/bbb.jsonl")
+	touch(t, c.CodexRoot, "sessions/2026/11/12/rollout-2026-11-12T17-02-36-x.jsonl")
+	locked := filepath.Join(c.ClaudeRoot, "locked")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o700) })
+	files, err := Enumerate(c)
+	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "locked") {
+		t.Fatalf("err = %v, want a permission error naming the locked dir", err)
+	}
+	got := rels(t, files, nil)
+	want := []string{"claude:ok/aaa.jsonl", "codex:sessions/2026/11/12/rollout-2026-11-12T17-02-36-x.jsonl"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestEnumerate_UnreadableRootSkipsOnlyThatHarness(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	c := tempConfig(t)
+	touch(t, c.ClaudeRoot, "p/aaa.jsonl")
+	touch(t, c.CodexRoot, "sessions/2026/11/12/rollout-2026-11-12T17-02-36-x.jsonl")
+	if err := os.Chmod(c.CodexRoot, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(c.CodexRoot, 0o700) })
+	files, err := Enumerate(c)
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("err = %v, want a permission error", err)
+	}
+	if got := rels(t, files, nil); !reflect.DeepEqual(got, []string{"claude:p/aaa.jsonl"}) {
+		t.Fatalf("got %v", got)
 	}
 }
 
