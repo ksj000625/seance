@@ -6,11 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/ksj000625/seance/internal/source"
 )
+
+// compactBudget caps the raw bytes one compaction pass reads, so a large backlog spreads over many runs.
+// A variable so TestRun_CompactBudget can lower it.
+var compactBudget int64 = 256 << 20
+
+// compactNow is the compaction pass's t0. Tests move it forward to make backups idle.
+var compactNow = time.Now
 
 // beforeRawRemove runs after dst.gz is renamed into place and its directory fsynced, before the raw
 // dst name is removed. TestCompactFile_InterruptedBeforeRemove makes it fail.
@@ -18,6 +28,80 @@ var beforeRawRemove = func() error { return nil }
 
 // afterGzFill runs on the fsynced temp .gz before it is checked. TestCompactFile_CheckFailsKeepsRaw corrupts it.
 var afterGzFill = func(tmp string) {}
+
+// compactPass replaces idle raw backups with .gz copies until compactBudget is used (design doc for #20).
+// Per-file failures are logged and counted in r; they never stop the pass.
+func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
+	var used int64
+	for _, h := range []source.Harness{source.Claude, source.Codex} {
+		// WalkDir Lstats its root, so a symlinked backups/<h> (supported by the index) is resolved first.
+		// Files are still addressed under top, so logs show the configured path.
+		top := c.BackupPath(h, "")
+		base, err := filepath.EvalSymlinks(top)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // no backups for this harness yet
+		}
+		if err != nil {
+			fmt.Fprintf(log, "error: compact scan %s: %v\n", top, err)
+			continue
+		}
+		root := c.Root(h)
+		full := false
+		err = filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				fmt.Fprintf(log, "error: compact scan %s: %v\n", path, err)
+				if d != nil && d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				return nil
+			}
+			rel, err := filepath.Rel(base, path)
+			if err != nil {
+				return err
+			}
+			dst := filepath.Join(top, rel)
+			ok, err := compactable(dst, filepath.Join(root, rel), t0)
+			if err != nil {
+				r.Errors++
+				fmt.Fprintf(log, "error: compact %s: %v\n", dst, err)
+				return nil
+			}
+			if !ok {
+				return nil
+			}
+			fi, err := d.Info()
+			if err != nil {
+				r.Errors++
+				fmt.Fprintf(log, "error: compact %s: %v\n", dst, err)
+				return nil
+			}
+			if used > 0 && used+fi.Size() > compactBudget {
+				full = true
+				return fs.SkipAll
+			}
+			switch err := compactFile(dst, t0); {
+			case errors.Is(err, ErrLowDisk):
+				r.Skipped++
+			case err != nil:
+				r.Errors++
+				fmt.Fprintf(log, "error: %v\n", err) // err already reads "compact <path>: ..."
+			default:
+				r.Compacted++
+				used += fi.Size()
+			}
+			return nil
+		})
+		if err != nil {
+			fmt.Fprintf(log, "error: compact scan %s: %v\n", top, err)
+		}
+		if full {
+			return
+		}
+	}
+}
 
 // compactable reports whether the raw backup dst is idle enough to compact (design doc for #20, "Candidate").
 // A missing src counts as idle.

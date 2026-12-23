@@ -18,9 +18,9 @@ import (
 // Report summarizes one Run. It is saved as last_sync.json and read by doctor.
 // Skipped counts files left for the next run because of ErrLowDisk; they are not Errors.
 type Report struct {
-	Files, Copied, Compressed, Appended, Generations, Skipped, Errors int
-	Warnings                                                          []string
-	StartedAt, FinishedAt                                             time.Time
+	Files, Copied, Compressed, Compacted, Appended, Generations, Skipped, Errors int
+	Warnings                                                                     []string
+	StartedAt, FinishedAt                                                        time.Time
 }
 
 // ErrLocked means another sync holds backups/.lock.
@@ -74,6 +74,7 @@ func Run(c source.Config, log io.Writer) (Report, error) {
 			r.Generations++
 		}
 	}
+	compactPass(c, compactNow(), log, &r)
 	if r.Skipped > 0 {
 		r.Warnings = append(r.Warnings, fmt.Sprintf("skipped %d files: not enough free disk space, will retry next sync", r.Skipped))
 	}

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -343,6 +344,51 @@ func TestUpdate_GzBackup(t *testing.T) {
 	}
 	if n := count(t, db, `SELECT count(*) FROM fts WHERE backup_path=?`, "claude/"+rel+".gz"); n != 0 {
 		t.Errorf("stale fts rows = %d", n)
+	}
+}
+
+// A compaction pass replaces x.jsonl with a byte-identical x.jsonl.gz; the session must survive intact.
+func TestUpdate_CompactedBackupKeepsSession(t *testing.T) {
+	c, db := setup(t)
+	rel := proj + "/" + uuid1 + ".jsonl"
+	body := claudeJSONL(uuid1, "compacted session")
+	putBackup(t, c, source.Claude, rel, body)
+	update(t, c, db)
+	key := "claude:" + uuid1
+	before, err := db.Session(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMsgs, err := Transcript(c, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	putBackup(t, c, source.Claude, rel+".gz", gz(body))
+	if err := os.Remove(c.BackupPath(source.Claude, rel)); err != nil {
+		t.Fatal(err)
+	}
+	update(t, c, db)
+	after, err := db.Session(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Key != before.Key || after.Title != before.Title || !strings.HasSuffix(after.PrimaryBackup, ".gz") {
+		t.Errorf("before = %+v, after = %+v", before, after)
+	}
+	msgs, err := Transcript(c, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) == 0 || !slices.Equal(msgs, wantMsgs) {
+		t.Errorf("transcript = %+v, want %+v", msgs, wantMsgs)
+	}
+	files, err := db.Files(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || !strings.HasSuffix(files[0].BackupPath, ".gz") {
+		t.Errorf("files = %+v", files)
 	}
 }
 

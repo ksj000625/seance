@@ -53,8 +53,8 @@ func runSync(args []string) int {
 	for _, w := range r.Warnings {
 		fmt.Println("warning:", w)
 	}
-	fmt.Printf("sync: files=%d copied=%d compressed=%d appended=%d generations=%d skipped=%d errors=%d in %s\n",
-		r.Files, r.Copied, r.Compressed, r.Appended, r.Generations, r.Skipped, r.Errors,
+	fmt.Printf("sync: files=%d copied=%d compressed=%d compacted=%d appended=%d generations=%d skipped=%d errors=%d in %s\n",
+		r.Files, r.Copied, r.Compressed, r.Compacted, r.Appended, r.Generations, r.Skipped, r.Errors,
 		r.FinishedAt.Sub(r.StartedAt).Round(time.Millisecond))
 	// The backup succeeded; a broken index must not turn that into a failed sync.
 	if err := indexBackups(c, false, os.Stdout, os.Stderr); err != nil {
