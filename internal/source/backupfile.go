@@ -3,8 +3,10 @@ package source
 import (
 	"bufio"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
 )
@@ -13,6 +15,12 @@ import (
 // generations) are detected by the gzip magic bytes and decompressed transparently.
 func OpenBackup(path string) (io.ReadCloser, error) {
 	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) && !strings.HasSuffix(path, ".gz") {
+		// The index may predate the compaction that replaced the raw name with path.gz (#20).
+		if g, gerr := os.Open(path + ".gz"); gerr == nil {
+			f, err = g, nil
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

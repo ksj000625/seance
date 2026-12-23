@@ -118,13 +118,9 @@ func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
 // it is idle and has no dst.gz, or a compaction of it stopped before removing dst and src is gone.
 // A missing src counts as idle. With a live src, a stopped compaction is SyncFile's to finish.
 func compactable(dst, src string, t0 time.Time) (bool, error) {
-	name := filepath.Base(dst)
-	for _, s := range []string{".gz", ".zst"} {
-		if strings.HasSuffix(name, s) {
-			return false, nil
-		}
-	}
-	if name == ".lock" || strings.Contains(name, ".prev-") || strings.Contains(name, ".tmp-") {
+	// Only raw session backups: both harnesses back up *.jsonl, so this also skips .gz, .zst,
+	// .prev-*, .tmp-*, .lock, and files the backup engine never wrote (such as .DS_Store).
+	if !strings.HasSuffix(filepath.Base(dst), ".jsonl") {
 		return false, nil
 	}
 	dfi, err := os.Lstat(dst) // Lstat: a symlink is not a backup we wrote
