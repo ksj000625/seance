@@ -65,10 +65,8 @@ func Enumerate(c Config) ([]File, error) {
 					return nil
 				}
 				// Anything else unreadable (EACCES, EIO) costs only that path, not the whole sync.
-				skipped = append(skipped, err) // a *fs.PathError: it names the path
-				if d != nil && d.IsDir() {
-					return fs.SkipDir
-				}
+				// Returning nil (not SkipDir) keeps the entries a failing ReadDir did return.
+				skipped = append(skipped, fmt.Errorf("enumerate %s: %w", w.h, err))
 				return nil
 			}
 			if d.Type()&fs.ModeSymlink != 0 || d.IsDir() || IsBackupArtifact(d.Name()) {

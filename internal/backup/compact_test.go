@@ -246,6 +246,9 @@ func TestCompactable(t *testing.T) {
 		{".lock", ".lock", now.Add(8 * day), nil, false},
 		{"not a session file", ".DS_Store", now.Add(8 * day), nil, false},
 		{"source dir unreadable", "a.jsonl", now.Add(8 * day), func(t *testing.T, src, _ string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores directory permissions")
+			}
 			dir := filepath.Dir(src)
 			if err := os.Chmod(dir, 0); err != nil {
 				t.Fatal(err)
