@@ -133,10 +133,10 @@ func TestCodexThreads(t *testing.T) {
 			t.Errorf("dir %q: %+v", name, got)
 		}
 	}
-	// Schema without the expected table falls back to empty.
+	// Schema without the expected table: empty result and an error, so callers can say the DB is unreadable.
 	dir = t.TempDir()
 	mkDB(t, filepath.Join(dir, "state_1.sqlite"), `CREATE TABLE other (x)`)
-	if got, err := CodexThreads(dir); err != nil || len(got) != 0 {
+	if got, err := CodexThreads(dir); err == nil || len(got) != 0 {
 		t.Errorf("bad schema: %v, %v", got, err)
 	}
 }
@@ -151,5 +151,10 @@ func TestCodexHistoryItems(t *testing.T) {
 	}
 	if got, err := CodexHistoryItems(t.TempDir()); err != nil || len(got) != 0 {
 		t.Errorf("empty: %v, %v", got, err)
+	}
+	dir = t.TempDir()
+	mkDB(t, filepath.Join(dir, "thread_history_1.sqlite"), `CREATE TABLE other (x)`)
+	if got, err := CodexHistoryItems(dir); err == nil || len(got) != 0 {
+		t.Errorf("bad schema: %v, %v", got, err)
 	}
 }

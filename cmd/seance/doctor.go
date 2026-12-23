@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/ksj000625/seance/internal/backup"
 	"github.com/ksj000625/seance/internal/index"
 	"github.com/ksj000625/seance/internal/source"
 )
@@ -49,7 +48,8 @@ func rootCheck(name, root, def string, backups string) check {
 	if def != "" && filepath.Clean(root) != filepath.Clean(def) {
 		return check{name, false, fmt.Sprintf("differs from current environment (%s); re-run seance install", def)}
 	}
-	if _, err := os.Stat(root); err != nil {
+	fi, err := os.Stat(root)
+	if err != nil {
 		if !os.IsNotExist(err) {
 			return check{name, false, err.Error()}
 		}
@@ -57,6 +57,9 @@ func rootCheck(name, root, def string, backups string) check {
 			return check{name, false, "root missing but backups exist; re-run seance install"}
 		}
 		return check{name, true, "not found (tool not used)"}
+	}
+	if !fi.IsDir() {
+		return check{name, false, root + " is not a directory"}
 	}
 	return check{name, true, root}
 }
@@ -149,7 +152,7 @@ func driftCheck(c source.Config) check {
 		}
 		return check{name, false, err.Error()}
 	}
-	db, err := index.Open(path)
+	db, err := index.OpenReadOnly(path)
 	if err != nil {
 		return check{name, false, err.Error()}
 	}
@@ -176,7 +179,8 @@ func doctorChecks(c source.Config, now time.Time) []check {
 	age := check{"last sync within 15m", false, ""}
 	errs := check{"last sync errors", false, "no sync report"}
 	warn := check{"backup warnings", false, "no sync report"}
-	var r backup.Report
+	idx := check{"index", false, "no sync report"}
+	var r syncReport
 	b, err := os.ReadFile(filepath.Join(c.DataDir, "last_sync.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &r)
@@ -210,6 +214,15 @@ func doctorChecks(c source.Config, now time.Time) []check {
 			warn.Detail += "; first: " + r.Warnings[0]
 		}
 		warn.Detail += stale
+		switch {
+		case r.IndexError != "":
+			idx.Detail = r.IndexError + "; run seance reindex"
+		case r.IndexUnreadable > 0:
+			idx.Detail = plural(r.IndexUnreadable, "backup") + " unreadable; " + logHint
+		default:
+			idx.OK, idx.Detail = true, "ok"
+		}
+		idx.Detail += stale
 	}
 
 	size := check{"backup size", true, ""}
@@ -224,7 +237,7 @@ func doctorChecks(c source.Config, now time.Time) []check {
 		rootCheck("claude root", c.ClaudeRoot, def.ClaudeRoot, filepath.Join(c.DataDir, "backups", string(source.Claude))),
 		rootCheck("codex root", c.CodexRoot, def.CodexRoot, filepath.Join(c.DataDir, "backups", string(source.Codex))),
 		writableCheck(c.DataDir),
-		ld, age, errs, warn, size,
+		ld, age, errs, warn, idx, size,
 		driftCheck(c),
 	}
 }

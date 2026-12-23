@@ -57,7 +57,7 @@ func setLaunchd(t *testing.T, out string, err error) {
 
 func writeDoctorReport(t *testing.T, c source.Config, r backup.Report) {
 	t.Helper()
-	if err := saveReport(c.DataDir, r); err != nil {
+	if err := saveReport(c.DataDir, syncReport{Report: r}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -197,13 +197,11 @@ func TestDoctor_FutureSync(t *testing.T) {
 
 func TestDoctor_DataDirWritable(t *testing.T) {
 	c := doctorSetup(t)
-	before, _ := os.ReadDir(c.DataDir)
 	if ch := findCheck(t, doctorChecks(c, doctorNow), "writable"); !ch.OK {
 		t.Errorf("got %+v", ch)
 	}
-	after, _ := os.ReadDir(c.DataDir)
-	if len(after) != len(before) {
-		t.Errorf("temp file left behind: %d -> %d entries", len(before), len(after))
+	if left, _ := filepath.Glob(filepath.Join(c.DataDir, ".doctor-*")); len(left) != 0 {
+		t.Errorf("temp file left behind: %v", left)
 	}
 	c.DataDir = filepath.Join(t.TempDir(), "absent")
 	if ch := findCheck(t, doctorChecks(c, doctorNow), "writable"); ch.OK {
@@ -402,5 +400,109 @@ func TestDoctor_ZeroFinishedAt(t *testing.T) {
 	ch := ageCheck(t, c, time.Time{})
 	if ch.OK || ch.Detail != "no sync yet; run seance sync" {
 		t.Errorf("got %+v", ch)
+	}
+}
+
+func TestDoctor_IndexOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		r    syncReport
+		ok   bool
+		want string
+	}{
+		{"ok", syncReport{}, true, "ok"},
+		{"failed", syncReport{IndexError: "disk I/O error"}, false, "disk I/O error; run seance reindex"},
+		{"unreadable", syncReport{IndexUnreadable: 3}, false, "3 backups unreadable; see "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := doctorSetup(t)
+			tc.r.Report = backup.Report{Warnings: []string{}, FinishedAt: doctorNow}
+			if err := saveReport(c.DataDir, tc.r); err != nil {
+				t.Fatal(err)
+			}
+			ch := findCheck(t, doctorChecks(c, doctorNow), "index")
+			if ch.OK != tc.ok || !strings.Contains(ch.Detail, tc.want) {
+				t.Errorf("got %+v", ch)
+			}
+		})
+	}
+}
+
+func TestDoctor_RootNotADirectory(t *testing.T) {
+	c := doctorSetup(t)
+	if err := os.RemoveAll(c.CodexRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.CodexRoot, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ch := findCheck(t, doctorChecks(c, doctorNow), "codex root")
+	if ch.OK || !strings.Contains(ch.Detail, "not a directory") {
+		t.Errorf("got %+v", ch)
+	}
+}
+
+func TestDoctor_DriftCheckFailed(t *testing.T) {
+	c := doctorSetup(t)
+	rel := "sessions/2026/01/02/rollout-2026-01-02T01-00-00-T9.jsonl"
+	p := c.BackupPath(source.Codex, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	meta := `{"timestamp":"2026-01-02T01:00:00Z","type":"session_meta","payload":{"id":"T9","timestamp":"2026-01-02T01:00:00Z","cwd":"/Users/me/app","history_mode":"paginated"}}` + "\n"
+	if err := os.WriteFile(p, []byte(meta), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: filepath.Join(c.CodexRoot, "thread_history_1.sqlite")}).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Exec(`CREATE TABLE other (x)`); err != nil { // Codex changed its schema
+		t.Fatal(err)
+	}
+	h.Close()
+	db, err := index.Open(filepath.Join(c.DataDir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Update(c, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	ch := findCheck(t, doctorChecks(c, doctorNow), "drift")
+	if ch.OK || !strings.Contains(ch.Detail, "codex drift check failed") {
+		t.Errorf("got %+v", ch)
+	}
+}
+
+func TestDoctor_StateDBUnchangedUnderWriteLock(t *testing.T) {
+	c := doctorSetup(t)
+	path := filepath.Join(c.DataDir, "state.db")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A sync holding the write lock must not make doctor wait or fail: WAL readers do not block.
+	w, err := index.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := w.Begin() // immediate: takes the write lock
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	ch := findCheck(t, doctorChecks(c, doctorNow), "drift")
+	if !ch.OK || time.Since(start) > 2*time.Second {
+		t.Errorf("drift under a held write lock: %+v after %s", ch, time.Since(start))
+	}
+	tx.Rollback()
+	w.Close()
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("doctor changed state.db")
 	}
 }

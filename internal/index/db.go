@@ -74,6 +74,22 @@ func Open(path string) (*DB, error) {
 	return &DB{db}, nil
 }
 
+// OpenReadOnly opens an existing state.db for reading only. Unlike Open it never creates the file or
+// runs the schema, so a health check cannot change the index or wait on a sync's write lock (#40).
+func OpenReadOnly(path string) (*DB, error) {
+	q := url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(5000)"}}
+	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: q.Encode()}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	return &DB{db}, nil
+}
+
 // Reset empties the files, sessions, and fts tables.
 func (db *DB) Reset() error {
 	tx, err := db.Begin()

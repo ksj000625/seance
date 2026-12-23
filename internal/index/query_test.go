@@ -3,6 +3,8 @@ package index
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -224,5 +226,30 @@ func TestResolve_ExactBeatsLongerCandidate(t *testing.T) {
 	update(t, c, db)
 	if s, err := db.Resolve(short); err != nil || s.NativeID != short {
 		t.Errorf("got %+v, err %v", s, err)
+	}
+}
+
+func TestOpenReadOnly(t *testing.T) {
+	c, db := setup(t)
+	putBackup(t, c, source.Claude, proj+"/"+uuid1+".jsonl", claudeJSONL(uuid1, "hi"))
+	update(t, c, db)
+	db.Close() // the last connection closes: SQLite checkpoints and removes -wal/-shm
+	path := filepath.Join(c.DataDir, "state.db")
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if n := count(t, ro, `SELECT count(*) FROM sessions`); n != 1 {
+		t.Errorf("sessions = %d", n)
+	}
+	if _, err := ro.Exec(`DELETE FROM sessions`); err == nil {
+		t.Error("write succeeded on a read-only handle")
+	}
+	if _, err := OpenReadOnly(filepath.Join(c.DataDir, "missing.db")); err == nil {
+		t.Error("missing file: want error")
+	}
+	if _, err := os.Stat(filepath.Join(c.DataDir, "missing.db")); !os.IsNotExist(err) {
+		t.Errorf("OpenReadOnly created the file: %v", err)
 	}
 }

@@ -2,6 +2,8 @@ package parse
 
 import (
 	"database/sql"
+	"errors"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -16,10 +18,11 @@ type Thread struct {
 	ID, Title, FirstUserMessage, CWD, RolloutPath string
 }
 
-// CodexThreads reads the threads table from the highest-numbered state_N.sqlite. Missing or unreadable DBs yield an empty map.
+// CodexThreads reads the threads table from the highest-numbered state_N.sqlite. A missing DB yields an empty map
+// and no error; an unreadable one (open, query, or schema failure) yields an empty map and the error.
 func CodexThreads(codexRoot string) (map[string]Thread, error) {
 	out := map[string]Thread{}
-	_ = withCodexDB(codexRoot, "state", func(db *sql.DB) error {
+	err := withCodexDB(codexRoot, "state", func(db *sql.DB) error {
 		rows, err := db.Query(`SELECT id, title, first_user_message, cwd, rollout_path FROM threads`)
 		if err != nil {
 			return err
@@ -39,13 +42,13 @@ func CodexThreads(codexRoot string) (map[string]Thread, error) {
 		}
 		return rows.Err()
 	})
-	return out, nil
+	return out, err
 }
 
 // CodexHistoryItems counts thread_items per thread in thread_history_N.sqlite, for source-of-truth drift detection.
 func CodexHistoryItems(codexRoot string) (map[string]int, error) {
 	out := map[string]int{}
-	_ = withCodexDB(codexRoot, "thread_history", func(db *sql.DB) error {
+	err := withCodexDB(codexRoot, "thread_history", func(db *sql.DB) error {
 		rows, err := db.Query(`SELECT thread_id, COUNT(*) FROM thread_items GROUP BY thread_id`)
 		if err != nil {
 			return err
@@ -65,14 +68,17 @@ func CodexHistoryItems(codexRoot string) (map[string]int, error) {
 		}
 		return rows.Err()
 	})
-	return out, nil
+	return out, err
 }
 
 // withCodexDB opens <prefix>_N.sqlite with the largest N read-only and runs fn.
-// A missing DB is not an error; callers fall back to an empty result on any error.
+// A missing root or DB is not an error; any other failure is returned so callers can report it.
 func withCodexDB(root, prefix string, fn func(*sql.DB) error) error {
 	// ReadDir, not Glob: root may contain glob metacharacters.
-	entries, _ := os.ReadDir(root)
+	entries, err := os.ReadDir(root)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	re := regexp.MustCompile(`^` + prefix + `_(\d+)\.sqlite$`)
 	best, bestN := "", -1
 	for _, e := range entries {

@@ -18,6 +18,7 @@ import (
 // UpdateReport summarizes one Update.
 type UpdateReport struct {
 	Parsed, Failed int
+	Unreadable     int // of Failed: backups that could not be opened or read (retried next run)
 	Warnings       []string
 }
 
@@ -87,6 +88,7 @@ func (db *DB) Update(c source.Config, log io.Writer) (UpdateReport, error) {
 		} else if err != nil {
 			// Open or read failed (EIO, permissions, vanished): keep the old row and retry next run.
 			r.Failed++
+			r.Unreadable++
 			fmt.Fprintf(log, "index: %s: %v\n", f.path, err)
 			continue
 		} else {
@@ -115,7 +117,11 @@ func (db *DB) Update(c source.Config, log io.Writer) (UpdateReport, error) {
 		return r, err
 	}
 
-	threads, _ := parse.CodexThreads(c.Root(source.Codex)) // never fails; an unreadable DB yields an empty map
+	threads, err := parse.CodexThreads(c.Root(source.Codex))
+	if err != nil {
+		// Titles fall back to the parsed rollout; the drift check reports an unreadable Codex state.
+		fmt.Fprintf(log, "index: codex threads: %v\n", err)
+	}
 	delete(changed, "")
 	for key := range changed {
 		if err := db.refreshSession(c, key, parsed, threads, log); err != nil {
@@ -561,7 +567,8 @@ func (db *DB) Warnings(c source.Config) ([]string, error) {
 	}
 	items, err := parse.CodexHistoryItems(c.Root(source.Codex))
 	if err != nil {
-		return nil, err
+		// Without the Codex history DB drift cannot be ruled out, so say so instead of "none" (#40).
+		return []string{"codex drift check failed: " + err.Error()}, nil
 	}
 	var out []string
 	for _, id := range ids {
