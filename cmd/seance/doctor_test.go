@@ -135,8 +135,13 @@ func TestDoctor_BackupSize(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(dir, "a"), make([]byte, 1000), 0o644)
 	os.WriteFile(filepath.Join(dir, "b"), make([]byte, 234), 0o644)
+	codex := c.BackupPath(source.Codex, "sessions/c")
+	if err := os.MkdirAll(filepath.Dir(codex), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(codex, make([]byte, 1000), 0o644)
 	ch := findCheck(t, doctorChecks(c, doctorNow), "backup size")
-	if !ch.OK || !strings.Contains(ch.Detail, "1234 bytes") {
+	if !ch.OK || !strings.Contains(ch.Detail, "2234 bytes") {
 		t.Errorf("got %+v", ch)
 	}
 }
