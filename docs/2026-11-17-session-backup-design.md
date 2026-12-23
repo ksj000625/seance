@@ -140,7 +140,9 @@ flowchart TD
   GM -- yes --> DONE
   GM -- no --> GZGEN["link dst.gz to dst.gz.prev-time-n,<br/>full copy to dst,<br/>then remove the dst.gz name"]
   E -- yes --> BOTH{"dst.gz also exists?"}
-  BOTH -- yes --> CLEAN["link dst.gz to dst.gz.prev-time-n<br/>(unless already linked),<br/>then remove the dst.gz name"]
+  BOTH -- yes --> FIN{"dst.gz header and full content == dst?"}
+  FIN -- yes --> RMRAW["remove dst (finish compaction)"] --> G
+  FIN -- no --> CLEAN["link dst.gz to dst.gz.prev-time-n<br/>(unless already linked),<br/>then remove the dst.gz name"]
   CLEAN --> Z
   BOTH -- no --> FR{"src size == dst size and<br/>src ctime &lt; dst mtime<br/>&lt;= this run's t0?"}
   FR -- yes --> DONE
@@ -169,13 +171,15 @@ flowchart TD
 - Concurrency guard: `flock` on `backups/.lock`. If a launchd run and a manual `seance sync` by the user overlap, the later one exits immediately
 - Previous generations are **never deleted automatically** (designer's call — the "losing past content is failure" principle). Instead, if free space on the volume holding the data folder drops below 10GB (as `df` reports it: APFS purgeable space is not counted, so Finder may show more) or a single file has more than 10 generations (= a sign that append-only is repeatedly being violated), a warning goes to `sync.log` and `seance doctor`. The total size of `backups/` is not a warning (a heavy user's sessions alone can exceed any fixed number); `seance doctor` shows it as information. If the disk fills up and writes fail, existing backups are left untouched and only that file is skipped
 
+**Compaction pass.** After the per-file loop, under the same lock, `seance sync` replaces idle raw backups with `.gz` copies (#20). A candidate is a regular raw backup (not `.gz`, `.zst`, or a `.prev-*` generation) whose mtime is more than 7 days before the run's `t0`, whose source is unchanged since that write or gone, and that has no `dst.gz` yet. The raw name is removed only after `dst.gz` is fsynced, renamed into place, and decompresses to exactly `dst`. If a compaction stopped before removing `dst` and the source is gone (so the per-file loop never sees it), the pass finishes it with the same check as `FIN` below. Each run reads at most 256 MiB of raw input (the first candidate is always allowed), so a large backlog spreads over many runs; the count goes to `Report.Compacted` and low-disk skips to `Skipped`. Details: [compaction design](superpowers/specs/2026-12-23-compact-idle-backups-design.md).
+
 ### Compression at first copy
 
 Almost all of a heavy user's session bytes belong to sessions that ended long ago, and the first sync copies all of them at once. So when a backup does not exist yet and the source's mtime is more than 7 days old, the backup is written gzip-compressed (`compress/gzip`, standard library) as `dst.gz`. Active files stay raw because append-by-offset needs the backup size to equal the copied source size. `.zst` sources are already compressed and are never gzipped.
 
 - The gzip header's comment records the source size and the SHA-256 of its first and last 4KB (`seance1 size=<n> head=<hex> tail=<hex>`). A later sync compares the source against this record without decompressing; a match means nothing to do. A missing or malformed comment, or a header that fails to read, counts as a mismatch
-- If the source changed (an old session was resumed), the `.gz` becomes a previous generation in this order: `os.Link(dst.gz, dst.gz.prev-<YYYYMMDDTHHMMSS>-<n>)`, then a raw full copy to `dst` (tmp, fsync, rename), and only then the `dst.gz` name is removed. Every step leaves a current backup under a name: if the run stops after the rename, `dst` and `dst.gz` both exist, and `dst` wins. A later sync that finds both removes the `dst.gz` name, after first making sure a `.gz.prev-*` link to the same file exists. This is the only place backup code removes a name, and only once the bytes are reachable under another name. From then on the file follows the raw rules
-- Only the first copy compresses. A raw backup that goes idle later stays raw: converting it would mean deleting the raw file, which the "never delete backup bytes" rule forbids. `shortcut: only files idle at first copy are compressed, convert idle raw backups after verifying the .gz once the engine has proven itself (#20)`
+- If the source changed (an old session was resumed), the `.gz` becomes a previous generation in this order: `os.Link(dst.gz, dst.gz.prev-<YYYYMMDDTHHMMSS>-<n>)`, then a raw full copy to `dst` (tmp, fsync, rename), and only then the `dst.gz` name is removed. Every step leaves a current backup under a name: if the run stops after the rename, `dst` and `dst.gz` both exist, and `dst` wins. A later sync that finds both removes the `dst.gz` name, after first making sure a `.gz.prev-*` link to the same file exists. Besides the compaction pass, this is the only place backup code removes a name, and only once the bytes are reachable under another name. From then on the file follows the raw rules
+- A raw backup that goes idle later is converted by the compaction pass (above), not here.
 - Readers (indexer, `show`, the UI's transcript and raw viewer, restore) open every backup through one helper, `source.OpenBackup`, which detects gzip by its magic bytes, so `.gz` and `.gz.prev-*` both read correctly. Every rule that derives something from a backup's name (source path, session key, subagent pattern, matching `.zst` with `.jsonl`) applies to the name without `.gz` (`source.SourceRel`)
 
 ### When the source disappears

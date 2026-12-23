@@ -3,7 +3,9 @@ package source
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -42,8 +44,18 @@ func TestOpenBackup_RawAndGz(t *testing.T) {
 			t.Errorf("%s: got %q, %v", name, got, err)
 		}
 	}
-	if _, err := OpenBackup(filepath.Join(dir, "missing")); err == nil {
-		t.Error("missing file: want error")
+	if _, err := OpenBackup(filepath.Join(dir, "missing")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing file: got %v, want ErrNotExist", err)
+	}
+	// The index may still name the raw file after compaction replaced it with x.jsonl.gz.
+	r, err := OpenBackup(filepath.Join(dir, "x.jsonl"))
+	if err != nil {
+		t.Fatalf("compacted raw name: %v", err)
+	}
+	got, err := io.ReadAll(r)
+	r.Close()
+	if err != nil || !bytes.Equal(got, want) {
+		t.Errorf("compacted raw name: got %q, %v", got, err)
 	}
 }
 
