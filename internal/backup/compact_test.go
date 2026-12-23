@@ -89,25 +89,7 @@ func TestSyncFile_BothExistHeaderMatchBodyDiffers(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, dst, lines(50))
-	f, err := os.Open(dst)
-	if err != nil {
-		t.Fatal(err)
-	}
-	comment, err := gzComment(f, int64(len(lines(50))))
-	f.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var b bytes.Buffer
-	zw := gzip.NewWriter(&b)
-	zw.Comment = comment
-	if _, err := zw.Write([]byte("other\n")); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	write(t, dst+".gz", b.Bytes())
+	writeHeaderMatchGz(t, dst, []byte("other\n"))
 
 	if _, err := SyncFile(src, dst); err != nil {
 		t.Fatalf("SyncFile: %v", err)
@@ -116,6 +98,93 @@ func TestSyncFile_BothExistHeaderMatchBodyDiffers(t *testing.T) {
 	globN(t, dst+".gz.prev-*", 1)
 	if exists(dst + ".gz") {
 		t.Fatal("dst.gz name still exists")
+	}
+}
+
+// writeHeaderMatchGz writes dst.gz with dst's header record but body as its content.
+func writeHeaderMatchGz(t *testing.T, dst string, body []byte) {
+	t.Helper()
+	f, err := os.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment, err := gzComment(f, fi.Size())
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	zw := gzip.NewWriter(&b)
+	zw.Comment = comment
+	if _, err := zw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dst+".gz", b.Bytes())
+}
+
+func TestCompactFile_RefusesExistingGz(t *testing.T) {
+	src, dst := paths(t, "a.jsonl")
+	write(t, src, lines(2000))
+	sync(t, src, dst, Copy)
+	write(t, dst+".gz", []byte("keep"))
+
+	if err := compactFile(dst, time.Now()); err == nil {
+		t.Fatal("compactFile returned nil error with dst.gz already present")
+	}
+	assertEqual(t, dst, lines(2000))
+	assertEqual(t, dst+".gz", []byte("keep"))
+}
+
+func TestGzEqual(t *testing.T) {
+	data := lines(200 << 10)
+	gz := func(b []byte) []byte {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		if _, err := zw.Write(b); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	full := gz(data)
+	corrupt := bytes.Clone(full)
+	corrupt[len(corrupt)/2] ^= 0xff
+	tests := []struct {
+		name    string
+		gz, raw []byte
+		want    bool
+	}{
+		{"equal", full, data, true},
+		{"gz is a prefix of raw", gz(data[:len(data)-1]), data, false},
+		{"raw is a prefix of gz", full, data[:len(data)-1], false},
+		{"stream truncated", full[:len(full)/2], data, false},
+		{"trailer truncated", full[:len(full)-4], data, false},
+		{"byte corrupted", corrupt, data, false},
+		{"both empty", gz(nil), nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			gzPath, rawPath := filepath.Join(dir, "a.gz"), filepath.Join(dir, "a")
+			write(t, gzPath, tt.gz)
+			write(t, rawPath, tt.raw)
+			got, err := gzEqual(gzPath, rawPath)
+			if err != nil {
+				t.Fatalf("gzEqual: %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("gzEqual = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -163,6 +232,12 @@ func TestCompactable(t *testing.T) {
 			}
 		}, true},
 		{"gz already exists", "a.jsonl", now.Add(8 * day), func(t *testing.T, _, dst string) { write(t, dst+".gz", nil) }, false},
+		{"gz already exists, source missing", "a.jsonl", now.Add(8 * day), func(t *testing.T, src, dst string) {
+			write(t, dst+".gz", nil)
+			if err := os.Remove(src); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
 		{"mtime after t0", "a.jsonl", now.Add(-time.Hour), nil, false},
 		{"zst", "a.jsonl.zst", now.Add(8 * day), nil, false},
 		{"gz", "a.jsonl.gz", now.Add(8 * day), nil, false},

@@ -107,30 +107,12 @@ func SyncFile(src, dst string) (Action, error) {
 		return result(Copy, fullCopy(sf, srcSize, dst, t0))
 	}
 	if gzErr == nil {
-		df, err := os.Open(dst)
+		done, err := finishCompaction(dst)
 		if err != nil {
 			return None, err
 		}
-		want, err := gzComment(df, dstFi.Size())
-		df.Close() // read-only: a close error loses nothing
-		if err != nil {
-			return None, err
-		}
-		if gzHeaderComment(gz) == want {
-			same, err := gzEqual(gz, dst)
-			if err != nil {
-				return None, err
-			}
-			if same {
-				// A compaction stopped before removing dst. Allowed removal: dst's bytes are proven to be in dst.gz.
-				if err := os.Remove(dst); err != nil {
-					return None, err
-				}
-				if err := syncDir(filepath.Dir(dst)); err != nil {
-					return None, err
-				}
-				return syncGz(sf, srcSize, dst, t0)
-			}
+		if done {
+			return syncGz(sf, srcSize, dst, t0)
 		}
 		// A run stopped between renaming dst into place and removing dst.gz: dst is current.
 		// No free-space check: linking and removing a name writes no file, and the bytes stay under .gz.prev.

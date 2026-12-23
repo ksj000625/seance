@@ -46,7 +46,7 @@ func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
 			continue
 		}
 		root := c.Root(h)
-		full := false
+		stop := false
 		err = filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				fmt.Fprintf(log, "error: compact scan %s: %v\n", path, err)
@@ -79,16 +79,27 @@ func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
 				return nil
 			}
 			if used > 0 && used+fi.Size() > compactBudget {
-				full = true
+				stop = true
 				return fs.SkipAll
 			}
-			switch err := compactFile(dst, t0); {
+			done := true
+			if _, err = os.Lstat(dst + ".gz"); err == nil {
+				if done, err = finishCompaction(dst); err != nil {
+					err = fmt.Errorf("compact %s: %w", dst, err)
+				}
+			} else {
+				err = compactFile(dst, t0) // its own dst.gz check reports any other Lstat error
+			}
+			switch {
 			case errors.Is(err, ErrLowDisk):
+				// Free space won't come back within this run: one skip, not the whole backlog every run.
 				r.Skipped++
+				stop = true
+				return fs.SkipAll
 			case err != nil:
 				r.Errors++
 				fmt.Fprintf(log, "error: %v\n", err) // err already reads "compact <path>: ..."
-			default:
+			case done:
 				r.Compacted++
 				used += fi.Size()
 			}
@@ -97,14 +108,15 @@ func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
 		if err != nil {
 			fmt.Fprintf(log, "error: compact scan %s: %v\n", top, err)
 		}
-		if full {
+		if stop {
 			return
 		}
 	}
 }
 
-// compactable reports whether the raw backup dst is idle enough to compact (design doc for #20, "Candidate").
-// A missing src counts as idle.
+// compactable reports whether the pass should act on the raw backup dst (design doc for #20, "Candidate"):
+// it is idle and has no dst.gz, or a compaction of it stopped before removing dst and src is gone.
+// A missing src counts as idle. With a live src, a stopped compaction is SyncFile's to finish.
 func compactable(dst, src string, t0 time.Time) (bool, error) {
 	name := filepath.Base(dst)
 	for _, s := range []string{".gz", ".zst"} {
@@ -125,16 +137,15 @@ func compactable(dst, src string, t0 time.Time) (bool, error) {
 	if m := dfi.ModTime(); m.After(t0) || t0.Sub(m) <= coldAfter {
 		return false, nil
 	}
-	if _, err := os.Stat(dst + ".gz"); err == nil {
-		return false, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, err
+	_, gzErr := os.Lstat(dst + ".gz")
+	if gzErr != nil && !errors.Is(gzErr, os.ErrNotExist) {
+		return false, gzErr
 	}
 	sfi, err := os.Stat(src)
 	if errors.Is(err, os.ErrNotExist) {
 		return true, nil
 	}
-	if err != nil {
+	if err != nil || gzErr == nil {
 		return false, err
 	}
 	return sfi.Size() == dfi.Size() && upToDate(sfi, dfi, t0), nil
@@ -150,6 +161,13 @@ func compactFile(dst string, t0 time.Time) error {
 }
 
 func compact(dst string, t0 time.Time) error {
+	gz := dst + ".gz"
+	// writeTmpChecked's rename would replace an existing dst.gz; never rely on the caller to check.
+	if _, err := os.Lstat(gz); err == nil {
+		return fmt.Errorf("%s already exists", gz)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	f, err := os.Open(dst)
 	if err != nil {
 		return err
@@ -159,7 +177,6 @@ func compact(dst string, t0 time.Time) error {
 	if err != nil {
 		return err
 	}
-	gz := dst + ".gz"
 	if err := checkSpace(gz, fi.Size()); err != nil {
 		return err
 	}
@@ -186,6 +203,37 @@ func compact(dst string, t0 time.Time) error {
 		return err
 	}
 	return syncDir(dir)
+}
+
+// finishCompaction removes the raw dst when dst.gz's header record and full decompression both match it:
+// a compaction stopped before removing dst. Otherwise it reports false and leaves both files.
+func finishCompaction(dst string) (bool, error) {
+	df, err := os.Open(dst)
+	if err != nil {
+		return false, err
+	}
+	fi, err := df.Stat()
+	if err != nil {
+		df.Close()
+		return false, err
+	}
+	want, err := gzComment(df, fi.Size())
+	df.Close() // read-only: a close error loses nothing
+	if err != nil {
+		return false, err
+	}
+	gz := dst + ".gz"
+	if gzHeaderComment(gz) != want {
+		return false, nil
+	}
+	if same, err := gzEqual(gz, dst); err != nil || !same {
+		return false, err
+	}
+	// Allowed removal: dst's bytes are proven to be in dst.gz.
+	if err := os.Remove(dst); err != nil {
+		return false, err
+	}
+	return true, syncDir(filepath.Dir(dst))
 }
 
 // gzEqual reports whether a full decompression of gz equals raw byte for byte. A corrupt or

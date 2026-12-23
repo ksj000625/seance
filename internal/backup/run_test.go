@@ -232,6 +232,60 @@ func TestRun_CompactsDeletedSource(t *testing.T) {
 	if r := run(t, c); r.Compacted != 2 || r.Errors != 0 {
 		t.Fatalf("r = %+v", r)
 	}
+	dsts, srcs := fixtureBackups(c)
+	if exists(dsts[0]) || string(gunzip(t, dsts[0]+".gz")) != srcs[0] {
+		t.Errorf("deleted source's backup not compacted to its bytes")
+	}
+}
+
+func TestRun_FinishesInterruptedCompactionDeletedSource(t *testing.T) {
+	c := runFixture(t)
+	run(t, c)
+	if err := os.Remove(filepath.Join(c.ClaudeRoot, "-Users-me-app", "a.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	compactLater(t)
+	beforeRawRemove = func() error { return errors.New("interrupted") }
+	t.Cleanup(func() { beforeRawRemove = func() error { return nil } })
+	if r := run(t, c); r.Errors != 2 {
+		t.Fatalf("interrupted run = %+v", r)
+	}
+	dsts, srcs := fixtureBackups(c)
+	if !exists(dsts[0]) || !exists(dsts[0]+".gz") {
+		t.Fatal("want both raw and .gz after the interrupted compaction")
+	}
+
+	beforeRawRemove = func() error { return nil }
+	// The live codex source is finished by SyncFile, which does not count it; the pass finishes claude.
+	if r := run(t, c); r.Compacted != 1 || r.Errors != 0 {
+		t.Fatalf("finishing run = %+v", r)
+	}
+	for i, dst := range dsts {
+		if exists(dst) {
+			t.Errorf("%s still exists", dst)
+		}
+		if got := string(gunzip(t, dst+".gz")); got != srcs[i] {
+			t.Errorf("%s.gz = %q, want %q", dst, got, srcs[i])
+		}
+	}
+	globN(t, dsts[0]+".gz.prev-*", 0)
+}
+
+func TestRun_KeepsRawWhenGzBodyDiffersDeletedSource(t *testing.T) {
+	c := runFixture(t)
+	run(t, c)
+	if err := os.Remove(filepath.Join(c.ClaudeRoot, "-Users-me-app", "a.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	dsts, srcs := fixtureBackups(c)
+	writeHeaderMatchGz(t, dsts[0], []byte("other\n"))
+	gzBefore := read(t, dsts[0]+".gz")
+	compactLater(t)
+	if r := run(t, c); r.Compacted != 1 || r.Errors != 0 {
+		t.Fatalf("r = %+v", r)
+	}
+	assertEqual(t, dsts[0], []byte(srcs[0]))
+	assertEqual(t, dsts[0]+".gz", gzBefore)
 }
 
 func TestRun_CompactBudget(t *testing.T) {
@@ -255,7 +309,8 @@ func TestRun_CompactLowDiskSkips(t *testing.T) {
 	old := minFreeBytes
 	minFreeBytes = 1 << 62
 	t.Cleanup(func() { minFreeBytes = old })
-	if r := run(t, c); r.Compacted != 0 || r.Skipped != 2 || r.Errors != 0 {
+	// The pass stops at the first low-disk skip, so the second candidate is not counted.
+	if r := run(t, c); r.Compacted != 0 || r.Skipped != 1 || r.Errors != 0 {
 		t.Fatalf("r = %+v", r)
 	}
 	dsts, srcs := fixtureBackups(c)
