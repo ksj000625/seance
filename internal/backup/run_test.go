@@ -105,6 +105,25 @@ func TestRun_UnreadableSourceDirContinues(t *testing.T) {
 	}
 }
 
+func TestRun_UnreadableRootBacksUpOtherHarness(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	c := runFixture(t)
+	if err := os.Chmod(c.CodexRoot, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(c.CodexRoot, 0o700) })
+	var log bytes.Buffer
+	r, err := Run(c, &log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Errors != 1 || r.Copied != 1 || !exists(c.BackupPath(source.Claude, "-Users-me-app/a.jsonl")) {
+		t.Fatalf("r=%+v log=%q", r, log.String())
+	}
+}
+
 func TestRun_Locked(t *testing.T) {
 	c := runFixture(t)
 	if err := os.MkdirAll(filepath.Join(c.DataDir, "backups"), 0o700); err != nil {

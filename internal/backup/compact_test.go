@@ -245,6 +245,13 @@ func TestCompactable(t *testing.T) {
 		{"tmp", "a.jsonl.tmp-1", now.Add(8 * day), nil, false},
 		{".lock", ".lock", now.Add(8 * day), nil, false},
 		{"not a session file", ".DS_Store", now.Add(8 * day), nil, false},
+		{"source dir unreadable", "a.jsonl", now.Add(8 * day), func(t *testing.T, src, _ string) {
+			dir := filepath.Dir(src)
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(dir, 0o700) })
+		}, false},
 		// Source missing too, so only the file-type check can refuse these.
 		{"directory", "a.jsonl", now.Add(8 * day), func(t *testing.T, src, dst string) {
 			for _, err := range []error{os.Remove(src), os.Remove(dst), os.Mkdir(dst, 0o700)} {

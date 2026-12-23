@@ -141,6 +141,9 @@ func compactable(dst, src string, t0 time.Time) (bool, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return true, nil
 	}
+	if errors.Is(err, fs.ErrPermission) {
+		return false, nil // unknown, so not idle; Enumerate already logged the unreadable directory (#39)
+	}
 	if err != nil || gzErr == nil {
 		return false, err
 	}

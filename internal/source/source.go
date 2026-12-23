@@ -57,14 +57,15 @@ func Enumerate(c Config) ([]File, error) {
 		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				// A path vanishing mid-walk (session deleted during sync) must not fail the whole harness.
-				if errors.Is(err, fs.ErrNotExist) && path != root {
+				// A root vanishing after EvalSymlinks is a missing root: no files, no error.
+				if errors.Is(err, fs.ErrNotExist) {
 					if d != nil && d.IsDir() {
 						return fs.SkipDir
 					}
 					return nil
 				}
 				// Anything else unreadable (EACCES, EIO) costs only that path, not the whole sync.
-				skipped = append(skipped, fmt.Errorf("%s: %w", w.h, err))
+				skipped = append(skipped, err) // a *fs.PathError: it names the path
 				if d != nil && d.IsDir() {
 					return fs.SkipDir
 				}
