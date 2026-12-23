@@ -141,6 +141,35 @@ func TestDoctor_BackupSize(t *testing.T) {
 	}
 }
 
+// symlinkBackups moves backups/<h> elsewhere and leaves a symlink in its place (#41).
+func symlinkBackups(t *testing.T, c source.Config, h source.Harness) {
+	t.Helper()
+	link := c.BackupPath(h, "")
+	real := filepath.Join(t.TempDir(), string(h)+"-backups")
+	if err := os.Rename(link, real); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDoctor_BackupSizeSymlinkedHarnessDir(t *testing.T) {
+	c := doctorSetup(t)
+	p := c.BackupPath(source.Claude, "-Users-me-app/a.jsonl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, make([]byte, 1234), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symlinkBackups(t, c, source.Claude)
+	ch := findCheck(t, doctorChecks(c, doctorNow), "backup size")
+	if !ch.OK || !strings.Contains(ch.Detail, "1234 bytes") {
+		t.Errorf("got %+v", ch)
+	}
+}
+
 func TestDoctor_NoStateDB(t *testing.T) {
 	c := doctorSetup(t)
 	db := filepath.Join(c.DataDir, "state.db")
@@ -282,7 +311,7 @@ func TestDoctor_BackupSizePartial(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
-	dir := filepath.Join(c.DataDir, "backups")
+	dir := filepath.Join(c.DataDir, "backups", "claude")
 	locked := filepath.Join(dir, "locked")
 	os.MkdirAll(locked, 0o755)
 	os.WriteFile(filepath.Join(dir, "a"), make([]byte, 10), 0o644)
@@ -310,6 +339,24 @@ func TestDoctor_RootMissingButBackupsExist(t *testing.T) {
 	}
 	ch := findCheck(t, doctorChecks(c, doctorNow), "codex root")
 	if ch.OK || !strings.Contains(ch.Detail, "root missing but backups exist; re-run seance install") {
+		t.Errorf("got %+v", ch)
+	}
+}
+
+func TestDoctor_RootMissingButSymlinkedBackupsExist(t *testing.T) {
+	c := doctorSetup(t)
+	c.CodexRoot = filepath.Join(t.TempDir(), "absent")
+	t.Setenv("CODEX_HOME", c.CodexRoot)
+	p := c.BackupPath(source.Codex, "sessions/x.jsonl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symlinkBackups(t, c, source.Codex)
+	ch := findCheck(t, doctorChecks(c, doctorNow), "codex root")
+	if ch.OK || !strings.Contains(ch.Detail, "root missing but backups exist") {
 		t.Errorf("got %+v", ch)
 	}
 }

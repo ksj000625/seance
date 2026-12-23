@@ -31,10 +31,10 @@ type check struct {
 	Detail string
 }
 
-// hasBackups reports whether dir holds at least one regular file.
-func hasBackups(dir string) bool {
+// hasBackups reports whether backups/<h> holds at least one regular file.
+func hasBackups(c source.Config, h source.Harness) bool {
 	found := false
-	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+	_ = source.WalkBackups(c, h, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil || found {
 			return nil // unreadable entries are skipped; this is only a hint for the check
 		}
@@ -45,7 +45,7 @@ func hasBackups(dir string) bool {
 }
 
 // rootCheck compares the configured root with the current environment's default and with the disk.
-func rootCheck(name, root, def string, backups string) check {
+func rootCheck(c source.Config, h source.Harness, name, root, def string) check {
 	if def != "" && filepath.Clean(root) != filepath.Clean(def) {
 		return check{name, false, fmt.Sprintf("differs from current environment (%s); re-run seance install", def)}
 	}
@@ -54,7 +54,7 @@ func rootCheck(name, root, def string, backups string) check {
 		if !os.IsNotExist(err) {
 			return check{name, false, err.Error()}
 		}
-		if hasBackups(backups) {
+		if hasBackups(c, h) {
 			return check{name, false, "root missing but backups exist; re-run seance install"}
 		}
 		return check{name, true, "not found (tool not used)"}
@@ -75,29 +75,31 @@ func writableCheck(dir string) check {
 	return check{"data dir writable", true, dir}
 }
 
-// backupSize sums regular file sizes. Unreadable entries are skipped and the first such error is
-// returned as partial, so the total stays informational instead of failing.
-func backupSize(dir string) (n int64, partial error) {
+// backupSize sums regular file sizes under each backups/<harness>. Unreadable entries are skipped
+// and the first such error is returned as partial, so the total stays informational instead of failing.
+func backupSize(c source.Config) (n int64, partial error) {
 	note := func(err error) {
 		if err != nil && !os.IsNotExist(err) && partial == nil {
 			partial = err
 		}
 	}
-	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil {
-			note(err)
-			return nil
-		}
-		if d.Type().IsRegular() {
-			info, err := d.Info()
+	for _, h := range []source.Harness{source.Claude, source.Codex} {
+		note(source.WalkBackups(c, h, func(_ string, d fs.DirEntry, err error) error {
 			if err != nil {
 				note(err)
 				return nil
 			}
-			n += info.Size()
-		}
-		return nil
-	})
+			if d.Type().IsRegular() {
+				info, err := d.Info()
+				if err != nil {
+					note(err)
+					return nil
+				}
+				n += info.Size()
+			}
+			return nil
+		}))
+	}
 	return n, partial
 }
 
@@ -237,7 +239,7 @@ func doctorChecks(c source.Config, now time.Time) []check {
 	}
 
 	size := check{"backup size", true, ""}
-	n, partial := backupSize(filepath.Join(c.DataDir, "backups"))
+	n, partial := backupSize(c)
 	size.Detail = fmt.Sprintf("%s (%d bytes)", humanSize(n), n)
 	if partial != nil {
 		size.Detail += "; partial: " + partial.Error()
@@ -245,8 +247,8 @@ func doctorChecks(c source.Config, now time.Time) []check {
 
 	return []check{
 		cfg,
-		rootCheck("claude root", c.ClaudeRoot, def.ClaudeRoot, filepath.Join(c.DataDir, "backups", string(source.Claude))),
-		rootCheck("codex root", c.CodexRoot, def.CodexRoot, filepath.Join(c.DataDir, "backups", string(source.Codex))),
+		rootCheck(c, source.Claude, "claude root", c.ClaudeRoot, def.ClaudeRoot),
+		rootCheck(c, source.Codex, "codex root", c.CodexRoot, def.CodexRoot),
 		writableCheck(c.DataDir),
 		ld, age, errs, warn, idx, size,
 		codexStateCheck(c),

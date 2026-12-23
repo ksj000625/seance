@@ -34,22 +34,12 @@ var afterGzFill = func(tmp string) {}
 func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
 	var used int64
 	for _, h := range []source.Harness{source.Claude, source.Codex} {
-		// WalkDir Lstats its root, so a symlinked backups/<h> (supported by the index) is resolved first.
-		// Files are still addressed under top, so logs show the configured path.
 		top := c.BackupPath(h, "")
-		base, err := filepath.EvalSymlinks(top)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue // no backups for this harness yet
-		}
-		if err != nil {
-			fmt.Fprintf(log, "error: compact scan %s: %v\n", top, err)
-			continue
-		}
 		root := c.Root(h)
 		stop := false
-		err = filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+		err := source.WalkBackups(c, h, func(dst string, d fs.DirEntry, err error) error {
 			if err != nil {
-				fmt.Fprintf(log, "error: compact scan %s: %v\n", path, err)
+				fmt.Fprintf(log, "error: compact scan %s: %v\n", dst, err)
 				if d != nil && d.IsDir() {
 					return fs.SkipDir
 				}
@@ -58,11 +48,10 @@ func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
 			if d.IsDir() {
 				return nil
 			}
-			rel, err := filepath.Rel(base, path)
+			rel, err := filepath.Rel(top, dst)
 			if err != nil {
 				return err
 			}
-			dst := filepath.Join(top, rel)
 			ok, err := compactable(dst, filepath.Join(root, rel), t0)
 			if err != nil {
 				r.Errors++
@@ -105,7 +94,7 @@ func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
 			}
 			return nil
 		})
-		if err != nil {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) { // not exist: no backups for this harness yet
 			fmt.Fprintf(log, "error: compact scan %s: %v\n", top, err)
 		}
 		if stop {

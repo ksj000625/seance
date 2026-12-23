@@ -149,19 +149,13 @@ func walkBackups(c source.Config, log io.Writer) ([]backupFile, bool) {
 	var out []backupFile
 	failed := false
 	for _, h := range []source.Harness{source.Claude, source.Codex} {
-		// WalkDir Lstats the root, so a symlinked root would look empty and every row would be deleted.
-		top := filepath.Join(c.DataDir, "backups", string(h))
+		top := c.BackupPath(h, "")
 		if _, err := os.Lstat(top); errors.Is(err, fs.ErrNotExist) {
 			continue // harness never backed up
 		}
-		// A dangling symlink (unmounted volume) is a failed walk, not an empty one.
-		root, err := filepath.EvalSymlinks(top)
-		if err != nil {
-			failed = true
-			fmt.Fprintf(log, "index: resolve backup root: %v\n", err)
-			continue
-		}
-		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		// A dangling symlink (unmounted volume) is a failed walk, not an empty one: WalkBackups
+		// returns its not-exist error, which counts as failed below.
+		err := source.WalkBackups(c, h, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				failed = true
 				fmt.Fprintf(log, "index: walk %s: %v\n", path, err)
@@ -186,7 +180,7 @@ func walkBackups(c source.Config, log io.Writer) ([]backupFile, bool) {
 				fmt.Fprintf(log, "index: stat %s: %v\n", path, err)
 				return nil
 			}
-			rel, err := filepath.Rel(root, path)
+			rel, err := filepath.Rel(top, path)
 			if err != nil {
 				return err
 			}
@@ -196,7 +190,7 @@ func walkBackups(c source.Config, log io.Writer) ([]backupFile, bool) {
 		})
 		if err != nil {
 			failed = true
-			fmt.Fprintf(log, "index: walk %s: %v\n", root, err)
+			fmt.Fprintf(log, "index: walk %s: %v\n", top, err)
 		}
 	}
 	return out, failed

@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -46,3 +47,18 @@ func (r readCloser) Close() error { return r.f.Close() }
 // SourceRel maps a backup path relative to backups/<harness>/ to the source's relative path.
 // Every rule that derives meaning from a backup's name must go through it.
 func SourceRel(backupRel string) string { return strings.TrimSuffix(backupRel, ".gz") }
+
+// WalkBackups walks backups/<h> like filepath.WalkDir. WalkDir Lstats its root, so a symlinked
+// backups/<h> would look empty: the directory is resolved first, and fn still gets paths under
+// the configured backups/<h>, so logs and warnings show that path. A missing directory, or a
+// symlink to one, returns an error wrapping fs.ErrNotExist without calling fn.
+func WalkBackups(c Config, h Harness, fn fs.WalkDirFunc) error {
+	top := c.BackupPath(h, "")
+	base, err := filepath.EvalSymlinks(top)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+		return fn(top+path[len(base):], d, err) // WalkDir paths all start with base
+	})
+}

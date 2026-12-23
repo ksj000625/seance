@@ -159,6 +159,29 @@ func TestRun_GenerationWarning(t *testing.T) {
 	}
 }
 
+func TestRun_GenerationWarningSymlinkedBackupRoot(t *testing.T) {
+	c := runFixture(t)
+	src := filepath.Join(c.ClaudeRoot, "-Users-me-app", "a.jsonl")
+	for i := 12; i >= 2; i-- { // each run shrinks the source, so each run adds a generation
+		write(t, src, bytes.Repeat([]byte("x"), 100+i))
+		run(t, c)
+	}
+	link := filepath.Join(c.DataDir, "backups", "claude")
+	real := filepath.Join(t.TempDir(), "claude-backups")
+	if err := os.Rename(link, real); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	write(t, src, bytes.Repeat([]byte("x"), 101))
+	last := run(t, c)
+	want := c.BackupPath(source.Claude, "-Users-me-app/a.jsonl") // the configured path, not the link target
+	if len(last.Warnings) != 1 || !strings.Contains(last.Warnings[0], want) {
+		t.Fatalf("warnings = %v, want one mentioning %s", last.Warnings, want)
+	}
+}
+
 func TestRun_FreeSpaceWarning(t *testing.T) {
 	old := warnFreeBytes
 	warnFreeBytes = 1 << 62
