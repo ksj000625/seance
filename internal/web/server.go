@@ -303,7 +303,7 @@ func (s *server) restore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	_, err := restore.Restore(s.db, s.c, key)
+	res, err := restore.Restore(s.db, s.c, key)
 	switch {
 	case errors.Is(err, index.ErrNotFound):
 		http.NotFound(w, r)
@@ -312,8 +312,21 @@ func (s *server) restore(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, restore.ErrUnsupported):
 		http.Error(w, "restore: "+err.Error(), http.StatusBadRequest)
 	case err != nil:
-		http.Error(w, "restore: "+err.Error()+"\nFix the cause and retry; files already restored are skipped.", http.StatusInternalServerError)
+		msg := "restore: " + err.Error()
+		if len(res.Failed) > 0 {
+			// Once the main file is back the page drops its Restore button, so the rerun goes through the CLI (#42).
+			msg += "\nFix the cause and run `seance restore " + nativeID(s.db, key) + "`; files already restored are skipped."
+		}
+		http.Error(w, msg, http.StatusInternalServerError)
 	default:
 		http.Redirect(w, r, "/s/"+url.PathEscape(key), http.StatusSeeOther)
 	}
+}
+
+// nativeID returns the id `seance restore` takes for key, or key itself if the lookup fails.
+func nativeID(db *index.DB, key string) string {
+	if sess, err := db.Session(key); err == nil {
+		return sess.NativeID
+	}
+	return key
 }

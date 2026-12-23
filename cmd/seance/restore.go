@@ -25,10 +25,22 @@ func runResume(args []string) int {
 		return 1
 	}
 	if s.Harness == "claude" && s.ParentKey != "" {
-		fmt.Fprintln(os.Stderr, "resume: this is a subagent session; resume its parent session instead:")
-		if p, err := db.Session(s.ParentKey); err == nil {
-			fmt.Println(restore.ShellLine(p))
+		p, err := db.Session(s.ParentKey)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "resume: this is a subagent session; its parent session is not indexed:", err)
+			return 1
 		}
+		ok, err := restore.Present(db, c, p)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "resume: this is a subagent session; checking its parent session:", err)
+			return 1
+		}
+		if !ok {
+			fmt.Fprintf(os.Stderr, "resume: this is a subagent session and its parent session file is gone; run `seance restore %s` first\n", p.NativeID)
+			return 1
+		}
+		fmt.Fprintln(os.Stderr, "resume: this is a subagent session; resume its parent session instead:")
+		fmt.Println(restore.ShellLine(p))
 		return 1
 	}
 	// Same disk check as restore, so the two commands never point at each other.

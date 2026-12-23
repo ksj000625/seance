@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ksj000625/seance/internal/index"
@@ -38,17 +39,17 @@ func supported(harness string) bool {
 }
 
 // mainFile returns the files row of s's primary backup.
-func mainFile(db *index.DB, s index.SessionRow) (index.FileRow, []index.FileRow, error) {
+func mainFile(db *index.DB, s index.SessionRow) (index.FileRow, error) {
 	files, err := db.Files(s.Key)
 	if err != nil {
-		return index.FileRow{}, nil, err
+		return index.FileRow{}, err
 	}
 	for _, f := range files {
 		if f.BackupPath == s.PrimaryBackup {
-			return f, files, nil
+			return f, nil
 		}
 	}
-	return index.FileRow{}, nil, fmt.Errorf("session %s: primary backup %s not indexed", s.Key, s.PrimaryBackup)
+	return index.FileRow{}, fmt.Errorf("session %s: primary backup %s not indexed", s.Key, s.PrimaryBackup)
 }
 
 // present asks the disk, not the possibly stale index. Lstat: a symlink, even a dangling one, counts.
@@ -66,7 +67,7 @@ func present(c source.Config, harness, path string) (bool, error) {
 
 // Present reports whether s's main session file exists on disk, the same check Restore uses.
 func Present(db *index.DB, c source.Config, s index.SessionRow) (bool, error) {
-	main, _, err := mainFile(db, s)
+	main, err := mainFile(db, s)
 	if err != nil {
 		return false, err
 	}
@@ -77,8 +78,9 @@ func Present(db *index.DB, c source.Config, s index.SessionRow) (bool, error) {
 func CanRestore(s index.SessionRow) bool { return !s.SourcePresent && supported(s.Harness) }
 
 // Restore copies a deleted session back to its original paths, skipping any path that already exists.
-// Subagent files go first and a failed one does not stop the rest; the main file goes last, so after
-// any failure before it a rerun is not refused with ErrSourcePresent.
+// Subagent files go first and a failed one does not stop the rest; the main file goes last.
+// If the main file is already there (a rerun after a failed subagent file, #42), Restore fills only the
+// missing subagent files, and returns ErrSourcePresent when there is nothing to fill.
 func Restore(db *index.DB, c source.Config, key string) (Result, error) {
 	var r Result
 	s, err := db.Session(key)
@@ -88,56 +90,81 @@ func Restore(db *index.DB, c source.Config, key string) (Result, error) {
 	if !supported(s.Harness) {
 		return r, ErrUnsupported
 	}
-	main, files, err := mainFile(db, s)
+	main, err := mainFile(db, s)
 	if err != nil {
 		return r, err
 	}
-	if ok, err := present(c, s.Harness, main.SourcePath); err != nil {
+	mainPresent, err := present(c, s.Harness, main.SourcePath)
+	if err != nil {
 		return r, fmt.Errorf("restore %s: %w", key, err)
-	} else if ok {
+	}
+	if mainPresent && s.Harness != "claude" {
 		return r, ErrSourcePresent
 	}
 
-	var todo []index.FileRow
+	type slot struct {
+		f       index.FileRow
+		key     string // the session this file belongs to
+		primary bool   // the session's primary backup: filling it marks the session present
+	}
+	var todo []slot
 	if s.Harness == "claude" {
 		kids, err := db.Children(key)
 		if err != nil {
 			return r, err
 		}
-		for _, k := range kids {
-			kf, err := db.Files(k.Key)
-			if err != nil {
-				return r, err
-			}
-			files = append(files, kf...)
-		}
 		// The walk indexes one current backup per source path, so duplicates are not expected;
 		// if one shows up anyway, the first wins and the main file is already taken.
 		seen := map[string]bool{main.SourcePath: true}
-		for _, f := range files {
-			if !seen[f.SourcePath] {
-				seen[f.SourcePath] = true
-				todo = append(todo, f)
+		add := func(k index.SessionRow) error {
+			files, err := db.Files(k.Key)
+			for _, f := range files {
+				if !seen[f.SourcePath] {
+					seen[f.SourcePath] = true
+					todo = append(todo, slot{f, k.Key, f.BackupPath == k.PrimaryBackup})
+				}
+			}
+			return err
+		}
+		if err := add(s); err != nil {
+			return r, err
+		}
+		for _, k := range kids {
+			if err := add(k); err != nil {
+				return r, err
 			}
 		}
 	}
-	todo = append(todo, main)
+	if mainPresent {
+		r.Skipped = append(r.Skipped, main.SourcePath)
+	} else {
+		todo = append(todo, slot{main, key, true})
+	}
 
 	root := c.Root(source.Harness(s.Harness))
 	var errs []error
-	for _, f := range todo {
-		ok, err := restoreFile(filepath.Join(c.DataDir, "backups", filepath.FromSlash(f.BackupPath)), f.SourcePath, root)
-		if ok { // linked, even if the cleanup after it failed
-			r.Restored = append(r.Restored, f.SourcePath)
-		} else if err == nil {
-			r.Skipped = append(r.Skipped, f.SourcePath)
+	for _, t := range todo {
+		ok, err := restoreFile(filepath.Join(c.DataDir, "backups", filepath.FromSlash(t.f.BackupPath)), t.f.SourcePath, root)
+		switch {
+		case ok: // linked; err, if any, is from the cleanup after it, and the file is in place
+			r.Restored = append(r.Restored, t.f.SourcePath)
+		case err == nil:
+			r.Skipped = append(r.Skipped, t.f.SourcePath)
+		default:
+			r.Failed = append(r.Failed, t.f.SourcePath)
 		}
 		if err != nil {
-			r.Failed = append(r.Failed, f.SourcePath)
-			errs = append(errs, fmt.Errorf("restore %s: %w", f.SourcePath, err))
-		} else if f == main {
-			errs = append(errs, db.MarkPresent(key)) // the slot is filled either way
+			errs = append(errs, fmt.Errorf("restore %s: %w", t.f.SourcePath, err))
 		}
+		if (ok || err == nil) && t.primary && t.key != key {
+			errs = append(errs, db.MarkPresent(t.key)) // a restored subagent session is back too
+		}
+	}
+	if mainPresent && len(r.Restored) == 0 && len(r.Failed) == 0 {
+		return Result{}, ErrSourcePresent // nothing was missing
+	}
+	if mainPresent || !slices.Contains(r.Failed, main.SourcePath) {
+		errs = append(errs, db.MarkPresent(key)) // the main slot is filled
 	}
 	r.ResumeLine = ShellLine(s)
 	return r, errors.Join(errs...)
@@ -165,6 +192,7 @@ func insideRoot(target, root string) error {
 }
 
 // realPath resolves symlinks in the longest existing prefix of p and appends the rest unchanged.
+// A dangling symlink on the way is an error, not a missing directory.
 func realPath(p string) (string, error) {
 	rest := ""
 	for {
@@ -174,6 +202,10 @@ func realPath(p string) (string, error) {
 		}
 		if !errors.Is(err, fs.ErrNotExist) || filepath.Dir(p) == p {
 			return "", err
+		}
+		// p exists but does not resolve: a dangling symlink, whose target could be anywhere.
+		if _, lerr := os.Lstat(p); lerr == nil {
+			return "", fmt.Errorf("%s is a dangling symlink", p)
 		}
 		rest = filepath.Join(filepath.Base(p), rest)
 		p = filepath.Dir(p)
