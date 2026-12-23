@@ -119,7 +119,8 @@ func (db *DB) Update(c source.Config, log io.Writer) (UpdateReport, error) {
 
 	threads, err := parse.CodexThreads(c.Root(source.Codex))
 	if err != nil {
-		// Titles fall back to the parsed rollout; the drift check reports an unreadable Codex state.
+		// Titles and the primary-backup choice fall back to the parsed rollouts; doctor's codex
+		// check reads the same DB and shows the failure.
 		fmt.Fprintf(log, "index: codex threads: %v\n", err)
 	}
 	delete(changed, "")

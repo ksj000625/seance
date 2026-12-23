@@ -442,6 +442,16 @@ func TestUpdate_DriftCheckFailureIsAWarning(t *testing.T) {
 	}
 }
 
+func TestUpdate_DriftCheckWithoutHistoryDB(t *testing.T) {
+	c, db := setup(t)
+	putBackup(t, c, source.Codex, codexA, codexJSONL("T1", "paginated", false))
+	write(t, filepath.Join(c.CodexRoot, "placeholder"), "") // root exists, thread_history_N.sqlite does not
+	r := update(t, c, db)
+	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "codex drift check failed") {
+		t.Errorf("Warnings = %q", r.Warnings)
+	}
+}
+
 func TestUpdate_WalkErrorDeletesNothing(t *testing.T) {
 	c, db := setup(t)
 	a := "-Users-me-a/" + uuid1 + ".jsonl"

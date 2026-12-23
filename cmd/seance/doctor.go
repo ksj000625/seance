@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ksj000625/seance/internal/index"
+	"github.com/ksj000625/seance/internal/parse"
 	"github.com/ksj000625/seance/internal/source"
 )
 
@@ -143,6 +144,16 @@ func launchdCheck(c source.Config) check {
 	return check{name, true, launchdLabel}
 }
 
+// codexStateCheck reads Codex's threads DB the way the index does: session titles and the choice of
+// primary backup depend on it, so an unreadable DB must not pass silently (#40).
+func codexStateCheck(c source.Config) check {
+	const name = "codex state"
+	if _, err := parse.CodexThreads(c.CodexRoot); err != nil {
+		return check{name, false, "unreadable: " + err.Error()}
+	}
+	return check{name, true, "readable"}
+}
+
 func driftCheck(c source.Config) check {
 	const name = "codex drift"
 	path := filepath.Join(c.DataDir, "state.db")
@@ -238,6 +249,7 @@ func doctorChecks(c source.Config, now time.Time) []check {
 		rootCheck("codex root", c.CodexRoot, def.CodexRoot, filepath.Join(c.DataDir, "backups", string(source.Codex))),
 		writableCheck(c.DataDir),
 		ld, age, errs, warn, idx, size,
+		codexStateCheck(c),
 		driftCheck(c),
 	}
 }

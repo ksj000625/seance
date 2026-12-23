@@ -54,7 +54,9 @@ func runSync(args []string) int {
 		fmt.Fprintln(os.Stderr, "sync:", err)
 		return 1
 	}
-	rep := syncReport{Report: r}
+	// Until the index step overwrites it, the report says the index has not finished, so a sync that
+	// dies while indexing does not leave doctor showing "ok".
+	rep := syncReport{Report: r, IndexError: "index has not finished (running now, or the last sync stopped while indexing)"}
 	if err := saveReport(c.DataDir, rep); err != nil {
 		fmt.Fprintln(os.Stderr, "sync:", err)
 		return 1
@@ -68,6 +70,7 @@ func runSync(args []string) int {
 	// The backup succeeded; a broken index must not turn that into a failed sync, only into a
 	// report doctor shows.
 	ur, err := indexBackups(c, false, os.Stdout, os.Stderr)
+	rep.IndexError = ""
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "index:", err)
 		rep.IndexError = err.Error()

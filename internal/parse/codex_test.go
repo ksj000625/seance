@@ -2,6 +2,7 @@ package parse
 
 import (
 	"database/sql"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -149,8 +150,8 @@ func TestCodexHistoryItems(t *testing.T) {
 	if err != nil || got["T1"] != 3 || got["T2"] != 1 {
 		t.Errorf("got %v, %v", got, err)
 	}
-	if got, err := CodexHistoryItems(t.TempDir()); err != nil || len(got) != 0 {
-		t.Errorf("empty: %v, %v", got, err)
+	if got, err := CodexHistoryItems(t.TempDir()); !errors.Is(err, ErrNoCodexDB) || len(got) != 0 {
+		t.Errorf("no DB: %v, %v", got, err)
 	}
 	dir = t.TempDir()
 	mkDB(t, filepath.Join(dir, "thread_history_1.sqlite"), `CREATE TABLE other (x)`)

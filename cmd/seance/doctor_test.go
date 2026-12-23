@@ -506,3 +506,21 @@ func TestDoctor_StateDBUnchangedUnderWriteLock(t *testing.T) {
 		t.Error("doctor changed state.db")
 	}
 }
+
+func TestDoctor_CodexStateUnreadable(t *testing.T) {
+	c := doctorSetup(t)
+	if ch := findCheck(t, doctorChecks(c, doctorNow), "codex state"); !ch.OK {
+		t.Fatalf("no DB: got %+v", ch)
+	}
+	h, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: filepath.Join(c.CodexRoot, "state_1.sqlite")}).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Exec(`CREATE TABLE other (x)`); err != nil { // Codex changed its schema
+		t.Fatal(err)
+	}
+	h.Close()
+	if ch := findCheck(t, doctorChecks(c, doctorNow), "codex state"); ch.OK || !strings.Contains(ch.Detail, "unreadable") {
+		t.Errorf("got %+v", ch)
+	}
+}

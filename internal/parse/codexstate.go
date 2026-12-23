@@ -13,6 +13,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// ErrNoCodexDB means the Codex root has no <prefix>_N.sqlite. CodexThreads treats it as "no threads";
+// CodexHistoryItems returns it, because drift cannot be checked without that DB (#40).
+var ErrNoCodexDB = errors.New("no codex database")
+
 // Thread is a row of the threads table in Codex state_N.sqlite. Opened read-only (?mode=ro) only.
 type Thread struct {
 	ID, Title, FirstUserMessage, CWD, RolloutPath string
@@ -42,6 +46,9 @@ func CodexThreads(codexRoot string) (map[string]Thread, error) {
 		}
 		return rows.Err()
 	})
+	if errors.Is(err, ErrNoCodexDB) {
+		err = nil
+	}
 	return out, err
 }
 
@@ -72,7 +79,7 @@ func CodexHistoryItems(codexRoot string) (map[string]int, error) {
 }
 
 // withCodexDB opens <prefix>_N.sqlite with the largest N read-only and runs fn.
-// A missing root or DB is not an error; any other failure is returned so callers can report it.
+// A missing root or DB returns ErrNoCodexDB; any other failure is returned as is.
 func withCodexDB(root, prefix string, fn func(*sql.DB) error) error {
 	// ReadDir, not Glob: root may contain glob metacharacters.
 	entries, err := os.ReadDir(root)
@@ -89,10 +96,12 @@ func withCodexDB(root, prefix string, fn func(*sql.DB) error) error {
 		}
 	}
 	if best == "" {
-		return nil
+		return ErrNoCodexDB
 	}
-	// Escape the path so ?, # and % in it cannot truncate it or drop mode=ro.
-	dsn := (&url.URL{Scheme: "file", Path: best, RawQuery: "mode=ro"}).String()
+	// Escape the path so ?, # and % in it cannot truncate it or drop mode=ro. busy_timeout rides
+	// out a moment when Codex holds a lock, instead of reporting a failed read.
+	q := url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(2000)"}}
+	dsn := (&url.URL{Scheme: "file", Path: best, RawQuery: q.Encode()}).String()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return err
