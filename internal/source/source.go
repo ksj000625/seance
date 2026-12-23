@@ -27,8 +27,11 @@ type File struct {
 }
 
 // Enumerate finds all session files of both harnesses. A missing root yields no files for that harness.
+// A path it cannot read is skipped, not fatal: the returned files cover everything readable, and the
+// error (an errors.Join, one entry per skipped path) names what was skipped (#39).
 func Enumerate(c Config) ([]File, error) {
 	var out []File
+	var skipped []error
 	claude := func(rel string) bool { return strings.HasSuffix(rel, ".jsonl") }
 	// Codex: sessions/ recursive, archived_sessions/ direct children only.
 	codex := func(rel string) bool {
@@ -48,18 +51,23 @@ func Enumerate(c Config) ([]File, error) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("resolve %s root: %w", w.h, err)
+			skipped = append(skipped, fmt.Errorf("resolve %s root: %w", w.h, err))
+			continue
 		}
 		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				// A path vanishing mid-walk (session deleted during sync) must not fail the whole harness.
-				if errors.Is(err, fs.ErrNotExist) && path != root {
+				// A root vanishing after EvalSymlinks is a missing root: no files, no error.
+				if errors.Is(err, fs.ErrNotExist) {
 					if d != nil && d.IsDir() {
 						return fs.SkipDir
 					}
 					return nil
 				}
-				return err
+				// Anything else unreadable (EACCES, EIO) costs only that path, not the whole sync.
+				// Returning nil (not SkipDir) keeps the entries a failing ReadDir did return.
+				skipped = append(skipped, fmt.Errorf("enumerate %s: %w", w.h, err))
+				return nil
 			}
 			if d.Type()&fs.ModeSymlink != 0 || d.IsDir() || IsBackupArtifact(d.Name()) {
 				return nil
@@ -75,10 +83,10 @@ func Enumerate(c Config) ([]File, error) {
 			return nil
 		})
 		if err != nil {
-			return nil, fmt.Errorf("enumerate %s: %w", w.h, err)
+			skipped = append(skipped, fmt.Errorf("enumerate %s: %w", w.h, err))
 		}
 	}
-	return out, nil
+	return out, errors.Join(skipped...)
 }
 
 // IsBackupArtifact reports whether name is a previous-generation or temp file in the backup folder.

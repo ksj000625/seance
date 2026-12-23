@@ -53,7 +53,15 @@ func Run(c source.Config, log io.Writer) (Report, error) {
 
 	files, err := source.Enumerate(c)
 	if err != nil {
-		return r, fmt.Errorf("enumerate sources: %w", err)
+		// Enumerate still returned every readable file; each joined error is one path it skipped (#39).
+		errs := []error{err}
+		if j, ok := err.(interface{ Unwrap() []error }); ok {
+			errs = j.Unwrap()
+		}
+		for _, e := range errs {
+			r.Errors++
+			fmt.Fprintf(log, "error: %v\n", e)
+		}
 	}
 	r.Files = len(files)
 	for _, f := range files {

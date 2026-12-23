@@ -141,8 +141,13 @@ func compactable(dst, src string, t0 time.Time) (bool, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return true, nil
 	}
-	if err != nil || gzErr == nil {
-		return false, err
+	if err != nil {
+		// A source that cannot be stat'ed is unknown, so not idle, as the index treats it. Not counted
+		// as an error: an unreadable directory would add one per backup on every run (#39).
+		return false, nil
+	}
+	if gzErr == nil {
+		return false, nil // source present: SyncFile finishes a raw + .gz pair
 	}
 	return sfi.Size() == dfi.Size() && upToDate(sfi, dfi, t0), nil
 }
