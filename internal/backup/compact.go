@@ -28,12 +28,15 @@ func compactable(dst, src string, t0 time.Time) (bool, error) {
 			return false, nil
 		}
 	}
-	if strings.Contains(name, ".prev-") || strings.Contains(name, ".tmp-") {
+	if name == ".lock" || strings.Contains(name, ".prev-") || strings.Contains(name, ".tmp-") {
 		return false, nil
 	}
-	dfi, err := os.Stat(dst)
+	dfi, err := os.Lstat(dst) // Lstat: a symlink is not a backup we wrote
 	if err != nil {
 		return false, err
+	}
+	if !dfi.Mode().IsRegular() {
+		return false, nil
 	}
 	if m := dfi.ModTime(); m.After(t0) || t0.Sub(m) <= coldAfter {
 		return false, nil

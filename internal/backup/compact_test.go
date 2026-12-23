@@ -168,6 +168,23 @@ func TestCompactable(t *testing.T) {
 		{"gz", "a.jsonl.gz", now.Add(8 * day), nil, false},
 		{"prev", "a.jsonl.prev-20260101T000000-1", now.Add(8 * day), nil, false},
 		{"tmp", "a.jsonl.tmp-1", now.Add(8 * day), nil, false},
+		{".lock", ".lock", now.Add(8 * day), nil, false},
+		// Source missing too, so only the file-type check can refuse these.
+		{"directory", "a.jsonl", now.Add(8 * day), func(t *testing.T, src, dst string) {
+			for _, err := range []error{os.Remove(src), os.Remove(dst), os.Mkdir(dst, 0o700)} {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, false},
+		{"symlink", "a.jsonl", now.Add(8 * day), func(t *testing.T, src, dst string) {
+			target := filepath.Join(filepath.Dir(dst), "target")
+			for _, err := range []error{os.Remove(src), os.Rename(dst, target), os.Symlink(target, dst)} {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
