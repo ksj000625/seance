@@ -204,8 +204,7 @@ func TestRestore_Claude(t *testing.T) {
 
 func TestRestore_RefusesWhenPresent(t *testing.T) {
 	c, db := setup(t)
-	main, a, _ := claudeSession(t, c, db)
-	remove(t, a)
+	main, _, _ := claudeSession(t, c, db)
 	write(t, main, "LIVE")
 
 	r, err := Restore(db, c, "claude:"+uuid1)
@@ -215,11 +214,8 @@ func TestRestore_RefusesWhenPresent(t *testing.T) {
 	if read(t, main) != "LIVE" {
 		t.Error("source bytes changed")
 	}
-	if _, err := os.Lstat(a); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("subagent written while main session present: %v", err)
-	}
-	if len(r.Restored) != 0 {
-		t.Errorf("Restored = %v", r.Restored)
+	if len(r.Restored)+len(r.Skipped)+len(r.Failed) != 0 {
+		t.Errorf("r = %+v, want empty", r)
 	}
 
 	// A symlink at the main path counts as present, even a dangling one.
@@ -229,6 +225,88 @@ func TestRestore_RefusesWhenPresent(t *testing.T) {
 	}
 	if _, err := Restore(db, c, "claude:"+uuid1); !errors.Is(err, ErrSourcePresent) {
 		t.Fatalf("symlink: err = %v, want ErrSourcePresent", err)
+	}
+	noTemp(t, c.ClaudeRoot)
+}
+
+// #42: with the main file present, a restore fills only the missing subagent files.
+func TestRestore_PresentMainFillsMissingChild(t *testing.T) {
+	c, db := setup(t)
+	main, a, b := claudeSession(t, c, db)
+	remove(t, a)
+	write(t, main, "LIVE")
+	write(t, b, "KEEP")
+	update(t, c, db)
+
+	r, err := Restore(db, c, "claude:"+uuid1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Restored) != 1 || r.Restored[0] != a || !has(r.Skipped, main) || !has(r.Skipped, b) {
+		t.Errorf("Restored = %v, Skipped = %v; want [%s] and main, b", r.Restored, r.Skipped, a)
+	}
+	if read(t, main) != "LIVE" || read(t, b) != "KEEP" {
+		t.Error("existing file changed")
+	}
+	if read(t, a) != read(t, c.BackupPath(source.Claude, subA)) {
+		t.Error("restored child bytes differ from backup")
+	}
+	kids, err := db.Children("claude:" + uuid1)
+	if err != nil || len(kids) != 2 {
+		t.Fatalf("children = %v, %v", kids, err)
+	}
+	for _, k := range kids {
+		if !k.SourcePresent {
+			t.Errorf("child %s not marked present", k.Key)
+		}
+	}
+	noTemp(t, c.ClaudeRoot)
+}
+
+// #42: a rerun after a failed subagent file fills it and leaves the restored files alone.
+func TestRestore_RerunFillsFailedChild(t *testing.T) {
+	c, db := setup(t)
+	main, a, b := claudeSession(t, c, db)
+	bp := c.BackupPath(source.Claude, subA)
+	saved := read(t, bp)
+	remove(t, main, a, b, bp) // no update: the index still lists the backup that is now gone
+	if _, err := db.Exec(`UPDATE sessions SET source_present=0`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Restore(db, c, "claude:"+uuid1); err == nil {
+		t.Fatal("want an error for the child whose backup is gone")
+	}
+	before := map[string]os.FileInfo{}
+	for _, p := range []string{main, b} {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[p] = fi
+	}
+	write(t, bp, saved)
+	r, err := Restore(db, c, "claude:"+uuid1)
+	if err != nil || len(r.Restored) != 1 || r.Restored[0] != a || len(r.Failed) != 0 {
+		t.Fatalf("rerun: err = %v, r = %+v", err, r)
+	}
+	if read(t, a) != saved {
+		t.Error("child bytes differ from backup")
+	}
+	for p, fi := range before {
+		now, err := os.Stat(p)
+		if err != nil || !os.SameFile(fi, now) || !now.ModTime().Equal(fi.ModTime()) {
+			t.Errorf("%s touched by the rerun", p)
+		}
+	}
+	kids, err := db.Children("claude:" + uuid1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range append(kids, index.SessionRow{Key: "claude:" + uuid1}) {
+		if s, err := db.Session(s.Key); err != nil || !s.SourcePresent {
+			t.Errorf("not marked present after rerun: %+v, %v", s, err)
+		}
 	}
 	noTemp(t, c.ClaudeRoot)
 }
@@ -572,6 +650,27 @@ func TestRestore_RefusesSymlinkedProjectDir(t *testing.T) {
 	}
 	if ents, _ := os.ReadDir(outside); len(ents) != 0 {
 		t.Errorf("written through symlink: %v", ents)
+	}
+}
+
+// #42: a dangling symlinked project folder is refused by insideRoot, not by MkdirAll happening to fail.
+func TestRestore_RefusesDanglingSymlinkedProjectDir(t *testing.T) {
+	c, db := setup(t)
+	claudeSession(t, c, db)
+	pdir := filepath.Join(c.ClaudeRoot, proj)
+	if err := os.RemoveAll(pdir); err != nil {
+		t.Fatal(err)
+	}
+	gone := filepath.Join(t.TempDir(), "gone")
+	if err := os.Symlink(gone, pdir); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Restore(db, c, "claude:"+uuid1)
+	if err == nil || len(r.Restored) != 0 || len(r.Failed) != 3 || !strings.Contains(err.Error(), "dangling symlink") {
+		t.Fatalf("err = %v, r = %+v; want all three refused as a dangling symlink", err, r)
+	}
+	if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("symlink target created: %v", err)
 	}
 }
 

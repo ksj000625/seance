@@ -280,7 +280,7 @@ For sessions with `history_mode=paginated`, if the rollout has 0 `response_item`
 
 Rules:
 1. Target = the session's `primary_backup` → its `source_path`. For Claude, subagent files come along too (each to its own source path)
-2. If a file **already exists at the target path, that file is skipped** (there is no overwrite path). If the main session file already exists, exit with "the source is still alive, resume it instead"
+2. If a file **already exists at the target path, that file is skipped** (there is no overwrite path). If the main session file already exists, only missing Claude subagent files are restored, so a rerun after a failed subagent file finishes the job (#42); if nothing is missing, exit with "the source is still alive, resume it instead"
 3. Writing: copy to a `.seance-restore-<pid>` temp file in the same folder (decompressing if the backup is `.gz`) and fsync → `os.Link(tmp, target)` → delete tmp. `link` fails if the target exists, so even a race between the check and the write cannot overwrite anything
 4. Create parent folders if missing (when an entire Claude project folder was deleted)
 5. The restored file's mtime becomes the current time → the Claude 30-day sweep won't immediately delete it again. Evidence measured on the author's machine: sessions whose first `timestamp` is older than 30 days but whose last modification is within 30 days were not deleted → the sweep is based on last modification time, not first-record time
