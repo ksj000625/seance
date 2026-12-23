@@ -287,11 +287,11 @@ func (db *DB) Files(key string) ([]FileRow, error) {
 	return out, rows.Err()
 }
 
-// WriteTranscript reparses the session's primary backup and writes "[role] time\ntext\n" per message.
-func WriteTranscript(c source.Config, s SessionRow, w io.Writer) error {
+// Transcript reparses the session's primary backup and returns its messages in order.
+func Transcript(c source.Config, s SessionRow) ([]parse.Message, error) {
 	r, err := source.OpenBackup(filepath.Join(c.DataDir, "backups", filepath.FromSlash(s.PrimaryBackup)))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer r.Close()
 	parser := parse.Claude
@@ -300,9 +300,18 @@ func WriteTranscript(c source.Config, s SessionRow, w io.Writer) error {
 	}
 	ps, err := parser(r)
 	if err != nil {
+		return nil, err
+	}
+	return ps.Messages, nil
+}
+
+// WriteTranscript writes "[role] time\ntext\n" per message of Transcript.
+func WriteTranscript(c source.Config, s SessionRow, w io.Writer) error {
+	ms, err := Transcript(c, s)
+	if err != nil {
 		return err
 	}
-	for _, m := range ps.Messages {
+	for _, m := range ms {
 		if _, err := fmt.Fprintf(w, "[%s] %s\n%s\n", m.Role, m.Time, m.Text); err != nil {
 			return err
 		}

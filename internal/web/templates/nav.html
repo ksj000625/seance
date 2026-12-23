@@ -1,0 +1,17 @@
+{{define "nav"}}
+<div class="seg">
+<a href="/?{{if .HasProject}}project={{.Project}}{{end}}"{{if not .Deleted}} class="on"{{end}}>All</a>
+<a href="/?{{if .HasProject}}project={{.Project}}&amp;{{end}}deleted=1"{{if .Deleted}} class="on"{{end}}>Deleted only</a>
+</div>
+<ul class="tree">
+<li><span class="node{{if not .Selected}} current{{end}}"><a href="/?{{if .Deleted}}deleted=1{{end}}">All projects</a></span></li>
+{{if .NoCWD}}<li><span class="node{{if and .HasProject (not .Project)}} current{{end}}"><a href="/?project={{if .Deleted}}&amp;deleted=1{{end}}">(no cwd)</a><span class="count">{{.NoCWD}}</span></span></li>{{end}}
+{{range .Tree}}<li>{{template "node" .}}</li>
+{{end}}</ul>
+{{end}}
+
+{{define "label"}}<span class="node{{if .Current}} current{{end}}">{{if .IsCWD}}<a href="/?project={{.CWD}}{{if .Deleted}}&amp;deleted=1{{end}}" title="{{.CWD}}">{{or .Label "/"}}</a>{{else}}<span class="dir" title="{{.Label}}">{{or .Label "/"}}</span>{{end}}<span class="count">{{.Count}}</span></span>{{end}}
+
+{{define "node"}}{{if .Children}}<details{{if .Open}} open{{end}}><summary>{{template "label" .}}</summary>
+<ul>{{range .Children}}<li>{{template "node" .}}</li>
+{{end}}</ul></details>{{else}}{{template "label" .}}{{end}}{{end}}

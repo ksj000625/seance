@@ -1,0 +1,10 @@
+{{define "content"}}
+<h2 class="heading">{{if .Nav.HasProject}}{{or .Nav.Project "(no cwd)"}}{{else}}All projects{{end}}{{if .Nav.Deleted}} · deleted only{{end}} <span class="muted">{{len .Sessions}}</span></h2>
+<ul class="rows">
+{{range .Sessions}}<li class="row">
+<a class="title" href="/s/{{pathesc .Key}}">{{or .Title .NativeID}}</a>
+<div class="meta"><span class="badge">{{.Harness}}</span>{{if not .SourcePresent}}<span class="badge warn">⚠ deleted</span>{{end}}<span class="path">{{.CWD}}</span><time>{{when .LastActivity}}</time></div>
+</li>
+{{else}}<li class="empty">No sessions.</li>
+{{end}}</ul>
+{{end}}
