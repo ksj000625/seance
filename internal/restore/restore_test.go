@@ -274,8 +274,9 @@ func TestRestore_RerunFillsFailedChild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := Restore(db, c, "claude:"+uuid1); err == nil {
-		t.Fatal("want an error for the child whose backup is gone")
+	r, err := Restore(db, c, "claude:"+uuid1)
+	if err == nil || len(r.Failed) != 1 || r.Failed[0] != a || has(r.Restored, a) {
+		t.Fatalf("first run: err = %v, r = %+v; want only %s failed", err, r, a)
 	}
 	before := map[string]os.FileInfo{}
 	for _, p := range []string{main, b} {
@@ -286,7 +287,7 @@ func TestRestore_RerunFillsFailedChild(t *testing.T) {
 		before[p] = fi
 	}
 	write(t, bp, saved)
-	r, err := Restore(db, c, "claude:"+uuid1)
+	r, err = Restore(db, c, "claude:"+uuid1)
 	if err != nil || len(r.Restored) != 1 || r.Restored[0] != a || len(r.Failed) != 0 {
 		t.Fatalf("rerun: err = %v, r = %+v", err, r)
 	}

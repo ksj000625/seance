@@ -30,7 +30,12 @@ func runResume(args []string) int {
 			fmt.Fprintln(os.Stderr, "resume: this is a subagent session; its parent session is not indexed:", err)
 			return 1
 		}
-		if ok, err := restore.Present(db, c, p); err == nil && !ok {
+		ok, err := restore.Present(db, c, p)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "resume: this is a subagent session; checking its parent session:", err)
+			return 1
+		}
+		if !ok {
 			fmt.Fprintf(os.Stderr, "resume: this is a subagent session and its parent session file is gone; run `seance restore %s` first\n", p.NativeID)
 			return 1
 		}

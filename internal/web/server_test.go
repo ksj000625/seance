@@ -250,6 +250,26 @@ func TestUI_RestoreNeverOverwrites(t *testing.T) {
 	}
 }
 
+// #42: after a partial failure the main file is back and the page drops its Restore button,
+// so the message points at the CLI rerun.
+func TestUI_RestorePartialFailurePointsAtCLI(t *testing.T) {
+	f := setup(t)
+	sub := f.c.BackupPath(source.Claude, proj+"/"+uuid1+"/subagents/agent-a.jsonl")
+	write(t, sub, jsonl("/Users/me/app", "sub task"))
+	f.session(t, mainRel, jsonl("/Users/me/app", "deleted one"), false)
+	if err := os.Remove(sub); err != nil {
+		t.Fatal(err)
+	}
+	w := f.do(t, "POST", detail(key1)+"/restore", true, url.Values{"token": {tok}})
+	wantCode(t, w, http.StatusInternalServerError)
+	if body := w.Body.String(); !strings.Contains(body, "run `seance restore "+uuid1+"`") {
+		t.Errorf("body = %q", body)
+	}
+	if _, err := os.Lstat(f.src()); err != nil {
+		t.Errorf("main file not restored: %v", err)
+	}
+}
+
 func TestUI_EscapesTranscript(t *testing.T) {
 	f := setup(t)
 	f.session(t, mainRel, jsonl("/Users/me/<script>cwd</script>", "<script>alert(1)</script>"), true)
