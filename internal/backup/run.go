@@ -87,7 +87,7 @@ func Run(c source.Config, log io.Writer) (Report, error) {
 		r.Warnings = append(r.Warnings, fmt.Sprintf("skipped %d files: not enough free disk space, will retry next sync", r.Skipped))
 	}
 	r.Warnings = append(r.Warnings, freeSpaceWarning(c.DataDir, log)...)
-	r.Warnings = append(r.Warnings, generationWarnings(dir, log)...)
+	r.Warnings = append(r.Warnings, generationWarnings(c, log)...)
 	r.FinishedAt = time.Now()
 	return r, nil
 }
@@ -106,28 +106,31 @@ func freeSpaceWarning(dataDir string, log io.Writer) []string {
 }
 
 // generationWarnings warns about backup files with more than warnGenerations previous generations.
-func generationWarnings(dir string, log io.Writer) []string {
+func generationWarnings(c source.Config, log io.Writer) []string {
 	counts := map[string]int{}
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			// One unreadable directory must not hide warnings for the rest.
-			fmt.Fprintf(log, "error: scan generations at %s: %v\n", path, err)
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
+	for _, h := range []source.Harness{source.Claude, source.Codex} {
+		err := source.WalkBackups(c, h, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				// One unreadable directory must not hide warnings for the rest.
+				fmt.Fprintf(log, "error: scan generations at %s: %v\n", path, err)
+				if d != nil && d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			name := d.Name()
+			if d.IsDir() || name == ".lock" || strings.Contains(name, ".tmp-") {
+				return nil
+			}
+			if i := strings.Index(name, ".prev-"); i >= 0 {
+				counts[filepath.Join(filepath.Dir(path), strings.TrimSuffix(name[:i], ".gz"))]++
 			}
 			return nil
+		})
+		// The callback never fails, so err can only come from resolving backups/<h>.
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			fmt.Fprintf(log, "error: scan generations in %s: %v\n", c.BackupPath(h, ""), err)
 		}
-		name := d.Name()
-		if d.IsDir() || name == ".lock" || strings.Contains(name, ".tmp-") {
-			return nil
-		}
-		if i := strings.Index(name, ".prev-"); i >= 0 {
-			counts[filepath.Join(filepath.Dir(path), strings.TrimSuffix(name[:i], ".gz"))]++
-		}
-		return nil
-	})
-	if err != nil {
-		fmt.Fprintf(log, "error: scan generations in %s: %v\n", dir, err)
 	}
 	var out []string
 	for p, n := range counts {
