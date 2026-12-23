@@ -140,7 +140,9 @@ flowchart TD
   GM -- yes --> DONE
   GM -- no --> GZGEN["link dst.gz to dst.gz.prev-time-n,<br/>full copy to dst,<br/>then remove the dst.gz name"]
   E -- yes --> BOTH{"dst.gz also exists?"}
-  BOTH -- yes --> CLEAN["link dst.gz to dst.gz.prev-time-n<br/>(unless already linked),<br/>then remove the dst.gz name"]
+  BOTH -- yes --> FIN{"dst.gz header and full content == dst?"}
+  FIN -- yes --> RMRAW["remove dst (finish compaction)"] --> G
+  FIN -- no --> CLEAN["link dst.gz to dst.gz.prev-time-n<br/>(unless already linked),<br/>then remove the dst.gz name"]
   CLEAN --> Z
   BOTH -- no --> FR{"src size == dst size and<br/>src ctime &lt; dst mtime<br/>&lt;= this run's t0?"}
   FR -- yes --> DONE

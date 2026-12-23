@@ -1,7 +1,8 @@
 // Package backup incrementally copies source files byte for byte.
 // It keeps no state: the size of a raw backup file is the copy offset.
 // It must not import index or parse — backups must keep running when the parser breaks (enforced by arch_test.go).
-// No code path overwrites, truncates, or deletes existing backup bytes.
+// No code path overwrites or truncates backup bytes. Only two names are removed: a dst.gz already linked
+// under .gz.prev-* once its raw replacement is in place, and a raw dst once dst.gz is proven identical to it (compaction).
 // A source idle for coldAfter when first backed up is stored gzip-compressed as dst.gz (design doc §7).
 package backup
 
@@ -101,17 +102,42 @@ func SyncFile(src, dst string) (Action, error) {
 			return None, err
 		}
 		if !strings.HasSuffix(dst, ".zst") && time.Since(fi.ModTime()) > coldAfter {
-			return result(Compress, compressCopy(sf, srcSize, gz, t0))
+			return result(Compress, compressCopy(sf, srcSize, gz, t0, nil))
 		}
 		return result(Copy, fullCopy(sf, srcSize, dst, t0))
 	}
 	if gzErr == nil {
+		df, err := os.Open(dst)
+		if err != nil {
+			return None, err
+		}
+		want, err := gzComment(df, dstFi.Size())
+		df.Close() // read-only: a close error loses nothing
+		if err != nil {
+			return None, err
+		}
+		if gzHeaderComment(gz) == want {
+			same, err := gzEqual(gz, dst)
+			if err != nil {
+				return None, err
+			}
+			if same {
+				// A compaction stopped before removing dst. Allowed removal: dst's bytes are proven to be in dst.gz.
+				if err := os.Remove(dst); err != nil {
+					return None, err
+				}
+				if err := syncDir(filepath.Dir(dst)); err != nil {
+					return None, err
+				}
+				return syncGz(sf, srcSize, dst, t0)
+			}
+		}
 		// A run stopped between renaming dst into place and removing dst.gz: dst is current.
 		// No free-space check: linking and removing a name writes no file, and the bytes stay under .gz.prev.
 		if err := linkPrev(gz); err != nil {
 			return None, err
 		}
-		// The only name backup code removes: the bytes live on under the .gz.prev link and dst is current.
+		// Allowed removal: the bytes live on under the .gz.prev link and dst is current.
 		if err := os.Remove(gz); err != nil {
 			return None, err
 		}
@@ -183,7 +209,7 @@ func syncGz(sf *os.File, srcSize int64, dst string, t0 time.Time) (Action, error
 	if err := afterRename(); err != nil {
 		return None, fmt.Errorf("after rename %s: %w", dst, err)
 	}
-	// The only name backup code removes: the bytes live on under the .gz.prev link and dst is current.
+	// Allowed removal: the bytes live on under the .gz.prev link and dst is current.
 	if err := os.Remove(gz); err != nil {
 		return None, err
 	}
@@ -326,24 +352,29 @@ func fullCopy(sf *os.File, srcSize int64, dst string, t0 time.Time) error {
 	})
 }
 
-func compressCopy(sf *os.File, srcSize int64, gz string, t0 time.Time) error {
+func compressCopy(sf *os.File, srcSize int64, gz string, t0 time.Time, check func(tmp string) error) error {
 	comment, err := gzComment(sf, srcSize)
 	if err != nil {
 		return err
 	}
-	return writeTmp(gz, t0, func(w io.Writer) error {
+	return writeTmpChecked(gz, t0, func(w io.Writer) error {
 		zw := gzip.NewWriter(w)
 		zw.Comment = comment
 		if _, err := io.CopyN(zw, io.NewSectionReader(sf, 0, srcSize), srcSize); err != nil {
 			return fmt.Errorf("copy %s: %w", sf.Name(), err)
 		}
 		return zw.Close()
-	})
+	}, check)
 }
 
-// writeTmp writes target.tmp-<pid>, fsyncs it, stamps it with t0, and renames it to target.
-// Stamping before the rename means target never carries a write-time mtime newer than t0.
+// writeTmp is writeTmpChecked without a check.
 func writeTmp(target string, t0 time.Time, fill func(io.Writer) error) error {
+	return writeTmpChecked(target, t0, fill, nil)
+}
+
+// writeTmpChecked writes target.tmp-<pid>, fsyncs it, runs check on it if non-nil, stamps it with t0,
+// and renames it to target. Stamping before the rename means target never carries a write-time mtime newer than t0.
+func writeTmpChecked(target string, t0 time.Time, fill func(io.Writer) error, check func(tmp string) error) error {
 	tmp := target + ".tmp-" + strconv.Itoa(os.Getpid())
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -355,6 +386,9 @@ func writeTmp(target string, t0 time.Time, fill func(io.Writer) error) error {
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
+	}
+	if err == nil && check != nil {
+		err = check(tmp)
 	}
 	if err == nil {
 		err = os.Chtimes(tmp, t0, t0)
