@@ -249,7 +249,7 @@ Common: read line by line with `bufio.Reader.ReadBytes('\n')` (not Scanner — l
 - First line `session_meta.payload`: `id`, `session_id`, `parent_thread_id`, `cwd`, `timestamp`, `history_mode`
 - Text: text content (`input_text`/`output_text`) of `response_item`s with `payload.type=message` and `role` `user`/`assistant`. On the user side, only what remains after stripping known machine-injected blocks (by tag, e.g. `<environment_context>`, `<user_instructions>`)
 - Title and cwd: `threads.title` from `state_N.sqlite` → first 60 characters of `first_user_message` → first parsed user text
-- `state_N.sqlite`: open the `~/.codex/state_*.sqlite` with the largest N using `?mode=ro`. If it can't be opened (schema change, lock), silently fall back to parsing
+- `state_N.sqlite`: read the `~/.codex/state_*.sqlite` with the largest N from a temp copy (the DB plus its `-wal` or `-journal`, copied again if Codex writes during the copy), because opening the original, even with `?mode=ro`, writes `-wal`/`-shm` files under `~/.codex` (#48). If it can't be read (schema change, still changing after three copies), silently fall back to parsing
 - `.zst`: v1 does not parse them. Set `files.parse_error='zst'` and show it as "not indexed" in the list. `shortcut: .zst not parsed, deferred because 0 were measured on the author's machine; once compressed files show up, decompress with klauspost/compress/zstd and feed the same parser`
 
 **Common fallback title**: `Session 2026-11-16 14:03` (based on started_at, local time)

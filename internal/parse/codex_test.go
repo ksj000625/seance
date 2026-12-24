@@ -3,6 +3,7 @@ package parse
 import (
 	"database/sql"
 	"errors"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -158,4 +159,67 @@ func TestCodexHistoryItems(t *testing.T) {
 	if got, err := CodexHistoryItems(dir); err == nil || len(got) != 0 {
 		t.Errorf("bad schema: %v, %v", got, err)
 	}
+}
+
+// snapshot maps every file in dir to its bytes.
+func snapshot(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[e.Name()] = string(b)
+	}
+	return out
+}
+
+// Reading Codex DBs must not write under the Codex root, not even SQLite's -wal/-shm sidecars (#48).
+func TestCodexDBs_ReadWithoutWriting(t *testing.T) {
+	t.Run("closed WAL database", func(t *testing.T) {
+		dir := t.TempDir()
+		mkDB(t, filepath.Join(dir, "state_1.sqlite"), `PRAGMA journal_mode=WAL`, threadsDDL, `INSERT INTO threads VALUES ('S','','','','')`)
+		mkDB(t, filepath.Join(dir, "thread_history_1.sqlite"), `PRAGMA journal_mode=WAL`,
+			`CREATE TABLE thread_items (thread_id TEXT, item_id TEXT)`, `INSERT INTO thread_items VALUES ('S','a')`)
+		before := snapshot(t, dir)
+		if len(before) != 2 {
+			t.Fatalf("fixture has sidecars: %v", before)
+		}
+		if got, err := CodexThreads(dir); err != nil || got["S"].ID != "S" {
+			t.Errorf("threads: %v, %v", got, err)
+		}
+		if got, err := CodexHistoryItems(dir); err != nil || got["S"] != 1 {
+			t.Errorf("items: %v, %v", got, err)
+		}
+		if after := snapshot(t, dir); !maps.Equal(before, after) {
+			t.Errorf("codex root changed: %d files before, %d after", len(before), len(after))
+		}
+	})
+	t.Run("writer still open", func(t *testing.T) {
+		dir := t.TempDir()
+		w, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: filepath.Join(dir, "state_1.sqlite")}).String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		w.SetMaxOpenConns(1)
+		// No checkpoint, so the row lives only in the -wal file, as while Codex runs.
+		for _, s := range []string{`PRAGMA journal_mode=WAL`, `PRAGMA wal_autocheckpoint=0`, threadsDDL, `INSERT INTO threads VALUES ('W','','','','')`} {
+			if _, err := w.Exec(s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := snapshot(t, dir)
+		if got, err := CodexThreads(dir); err != nil || got["W"].ID != "W" {
+			t.Errorf("threads: %v, %v", got, err)
+		}
+		if after := snapshot(t, dir); !maps.Equal(before, after) {
+			t.Errorf("codex root changed while Codex holds the DB")
+		}
+	})
 }

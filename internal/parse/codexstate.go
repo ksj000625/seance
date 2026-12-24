@@ -3,11 +3,14 @@ package parse
 import (
 	"database/sql"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 
 	_ "modernc.org/sqlite"
@@ -17,7 +20,7 @@ import (
 // CodexHistoryItems returns it, because drift cannot be checked without that DB (#40).
 var ErrNoCodexDB = errors.New("no codex database")
 
-// Thread is a row of the threads table in Codex state_N.sqlite. Opened read-only (?mode=ro) only.
+// Thread is a row of the threads table in Codex state_N.sqlite. Read from a temp copy only (#48).
 type Thread struct {
 	ID, Title, FirstUserMessage, CWD, RolloutPath string
 }
@@ -78,7 +81,8 @@ func CodexHistoryItems(codexRoot string) (map[string]int, error) {
 	return out, err
 }
 
-// withCodexDB opens <prefix>_N.sqlite with the largest N read-only and runs fn.
+// withCodexDB copies <prefix>_N.sqlite with the largest N, and its sidecars, to a temp dir and runs fn on
+// the copy. Opening the original, even with mode=ro, writes SQLite's -wal/-shm files under the Codex root (#48).
 // A missing root or DB returns ErrNoCodexDB; any other failure is returned as is.
 func withCodexDB(root, prefix string, fn func(*sql.DB) error) error {
 	// ReadDir, not Glob: root may contain glob metacharacters.
@@ -98,14 +102,71 @@ func withCodexDB(root, prefix string, fn func(*sql.DB) error) error {
 	if best == "" {
 		return ErrNoCodexDB
 	}
-	// Escape the path so ?, # and % in it cannot truncate it or drop mode=ro. busy_timeout rides
-	// out a moment when Codex holds a lock, instead of reporting a failed read.
-	q := url.Values{"mode": {"ro"}, "_pragma": {"busy_timeout(2000)"}}
-	dsn := (&url.URL{Scheme: "file", Path: best, RawQuery: q.Encode()}).String()
-	db, err := sql.Open("sqlite", dsn)
+	tmp, err := os.MkdirTemp("", "seance-codexdb-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	cp := filepath.Join(tmp, filepath.Base(best))
+	if err := copyDB(best, cp); err != nil {
+		return err
+	}
+	// Escape the path so ?, # and % in it cannot truncate it.
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: cp}).String())
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	return fn(db)
+}
+
+// dbFiles are the files that make up a SQLite database: a WAL holds committed pages not yet in the main
+// file, and a hot rollback journal undoes a half-written one.
+var dbFiles = []string{"", "-wal", "-journal"}
+
+// copyDB copies src and its sidecars to dst, retrying while Codex writes to them during the copy.
+func copyDB(src, dst string) error {
+	for try := 0; try < 3; try++ {
+		before := stats(src)
+		for _, s := range dbFiles {
+			os.Remove(dst + s) // a sidecar copied by an earlier try must not outlive its source
+			if err := copyFile(src+s, dst+s); err != nil && !(s != "" && errors.Is(err, fs.ErrNotExist)) {
+				return err
+			}
+		}
+		if slices.Equal(before, stats(src)) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s kept changing while it was copied", src)
+}
+
+// stats returns size and mtime of each of src's files, empty for a missing one.
+func stats(src string) []string {
+	var out []string
+	for _, s := range dbFiles {
+		v := ""
+		if fi, err := os.Stat(src + s); err == nil {
+			v = fmt.Sprint(fi.Size(), fi.ModTime().UnixNano())
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
