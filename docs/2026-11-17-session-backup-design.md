@@ -232,7 +232,7 @@ CREATE VIRTUAL TABLE fts USING fts5(
   - Claude subagent: files under `<session-UUID>/subagents/`. Parent = `claude:<session-UUID>`
   - Codex: `session_meta.id` (thread id). `session_id` is not used. Measured on the author's machine: for normal sessions `session_id == id`; for subagents `session_id` is the parent's id and they have their own `id`. Older files have no `session_id` at all. If multiple rollouts share the same `id` (archive moves, possible resume copies), they are grouped into one session, and `primary_backup` is the backup corresponding to `threads.rollout_path` in `state_N.sqlite` → otherwise the backup with the most parsed messages, then the larger file (a `.gz` compares by its compressed size). Resume creating a new `id` has not been observed. If it ever happens, the session just shows up twice in the list; no data is lost
   - Codex subagent: if `session_meta.parent_thread_id` is present, it is a child of that thread
-- Schema changes: there is no migration yet, and every current `state.db` has `user_version = 0`. `Reset` only deletes rows, so the first schema change must drop and recreate the tables (everything here can be rebuilt from the backups) and start setting `user_version`
+- Schema changes: there is no migration yet, and every current `state.db` has `user_version = 0`. `Reset` only deletes rows, so the first schema change must drop and recreate the tables and start setting `user_version`. A rebuild restores everything except `source_missing_since` (section 4), so that change should carry the column over rather than lose it
 - `source_present`: 1 if any `source_path` among the session's backup files currently exists. For Codex, also check the `.zst`/archived paths for the same rollout filename
 
 ### Parsers (internal/parse)
@@ -286,9 +286,9 @@ Rules:
 4. Create parent folders if missing (when an entire Claude project folder was deleted)
 5. The restored file's mtime becomes the current time → the Claude 30-day sweep won't immediately delete it again. Evidence measured on the author's machine: sessions whose first `timestamp` is older than 30 days but whose last modification is within 30 days were not deleted → the sweep is based on last modification time, not first-record time
 6. When done, show the resume command
-
-   Current limit: restoring a Claude subagent by its own key restores only that subagent's file, and the resume line it prints names the subagent, which `claude --resume` cannot open. Restore the parent session instead; it brings back the main file and every missing subagent file.
 7. On the next sync the restored file is picked up again as a source, it matches the existing backup (edge hashes for a raw backup, the header record for a `.gz`), and backup simply continues
+
+Current limit (#53): restoring a Claude subagent by its own key restores only that subagent's file, and the resume line it prints names the subagent, which `claude --resume` cannot open. Restore the parent session instead; it brings back the main file and every missing subagent file.
 
 **Codex constraint**: if `codex delete` also removes the `threads` row in `state_N.sqlite`, putting the rollout back alone may not let `codex resume` find it. This will be measured on the author's machine in build phase 1. If it doesn't work, v1 hides the Codex restore button and offers only the raw viewer (we never write to the Codex `state` DB — the principle of never modifying source tool files).
 
