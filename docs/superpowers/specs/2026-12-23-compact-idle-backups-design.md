@@ -45,7 +45,7 @@ A test hook between steps 3 and 4 (like `afterRename`) lets tests stop the run t
 
 `SyncFile` only sees files whose source still exists. When the source is gone, the compaction pass runs the same finish check on an idle raw backup that has a `dst.gz`: on a match it removes `dst` and counts the file in `Compacted` (and against the budget); otherwise it leaves both files and counts nothing in `Compacted`, though the attempt still uses the budget. A live source's pair is left to `SyncFile`, which runs earlier in the same sync.
 
-**Budget.** At most 256 MiB of raw input per run, counted before each file and for every attempt, failed or not, since a failed check may have read the whole file (#43); one file larger than the budget is still compacted when it is the first of the run. On this machine the initial backlog takes about 45 runs (under 4 hours at the 5-minute interval).
+**Budget.** At most 256 MiB of raw input per run, counted before each file and for every attempt, failed or not, since a failed check may have read the whole file (#43). A permission error is not charged: it fails before reading, and charging it every run would starve the files after it. One file larger than the budget is still compacted when it is the first of the run. On this machine the initial backlog takes about 45 runs (under 4 hours at the 5-minute interval).
 
 **Report.** `Report` gains `Compacted int`; `seance sync` prints it; `last_sync.json` carries it. A failure is counted in `Errors` and logged like any per-file error; it never stops the backup pass, which runs first.
 

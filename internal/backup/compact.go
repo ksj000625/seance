@@ -30,7 +30,8 @@ var beforeRawRemove = func() error { return nil }
 var afterGzFill = func(tmp string) {}
 
 // compactPass replaces idle raw backups with .gz copies until compactBudget is used (design doc for #20).
-// Every attempt counts toward the budget, failed or not, since each one may read the whole file (#43).
+// Every attempt counts toward the budget, failed or not, since each one may read the whole file (#43);
+// a permission error, which fails before reading, does not.
 // Per-file and walk failures are logged and counted in r; they never stop the pass.
 func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
 	var used int64
@@ -73,7 +74,6 @@ func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
 				stop = true
 				return fs.SkipAll
 			}
-			used += fi.Size()
 			done := true
 			if _, err = os.Lstat(dst + ".gz"); err == nil {
 				if done, err = finishCompaction(dst); err != nil {
@@ -81,6 +81,11 @@ func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
 				}
 			} else {
 				err = compactFile(dst, t0) // its own dst.gz check reports any other Lstat error
+			}
+			// Any attempt may have read the whole file, so it uses the budget (#43), except a permission
+			// error: it fails before reading, and charging it every run would starve the files after it.
+			if !errors.Is(err, fs.ErrPermission) {
+				used += fi.Size()
 			}
 			switch {
 			case errors.Is(err, ErrLowDisk):

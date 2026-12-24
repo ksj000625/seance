@@ -387,6 +387,30 @@ func TestRun_CompactBudgetCountsFailedAttempts(t *testing.T) {
 	}
 }
 
+// #43: a file that cannot be opened reads nothing, so it does not use the budget and starve the rest.
+func TestRun_CompactPermissionErrorKeepsBudget(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	old := compactBudget
+	compactBudget = 1
+	t.Cleanup(func() { compactBudget = old })
+	c := runFixture(t)
+	run(t, c)
+	dsts, srcs := fixtureBackups(c)
+	if err := os.Chmod(dsts[0], 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dsts[0], 0o600) })
+	compactLater(t)
+	if r := run(t, c); r.Errors != 1 || r.Compacted != 1 {
+		t.Fatalf("r = %+v, want the claude failure and the codex compaction", r)
+	}
+	if exists(dsts[1]) || string(gunzip(t, dsts[1]+".gz")) != srcs[1] {
+		t.Error("codex backup not compacted")
+	}
+}
+
 // #43: walk errors in the compaction pass count as errors, and a dangling backups/<harness> is reported.
 func TestRun_CompactWalkErrorsCounted(t *testing.T) {
 	t.Run("unreadable directory", func(t *testing.T) {
@@ -408,6 +432,9 @@ func TestRun_CompactWalkErrorsCounted(t *testing.T) {
 	})
 	t.Run("dangling harness directory", func(t *testing.T) {
 		c := runFixture(t)
+		if err := os.RemoveAll(c.CodexRoot); err != nil { // no codex sources, so only the pass sees the link
+			t.Fatal(err)
+		}
 		top := c.BackupPath(source.Codex, "")
 		if err := os.MkdirAll(filepath.Dir(top), 0o700); err != nil {
 			t.Fatal(err)
@@ -416,11 +443,9 @@ func TestRun_CompactWalkErrorsCounted(t *testing.T) {
 			t.Fatal(err)
 		}
 		var log bytes.Buffer
-		if _, err := Run(c, &log); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(log.String(), "error: compact scan "+top+": "+top+" is a dangling symlink") {
-			t.Errorf("log = %q", log.String())
+		r, err := Run(c, &log)
+		if err != nil || r.Errors != 1 || !strings.Contains(log.String(), "error: compact scan "+top+": "+top+" is a dangling symlink") {
+			t.Fatalf("r = %+v err = %v log = %q", r, err, log.String())
 		}
 	})
 }
