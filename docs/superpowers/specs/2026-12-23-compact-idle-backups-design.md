@@ -43,9 +43,9 @@ A test hook between steps 3 and 4 (like `afterRename`) lets tests stop the run t
 
 **Crash between steps 3 and 4.** Both `dst` and `dst.gz` exist. Today `SyncFile` treats that as "a resume stopped half way": it links `dst.gz` to a `.gz.prev-*` generation and removes the `dst.gz` name. That is safe but leaves a fake previous generation. New rule in that branch, checked first: if `dst.gz`'s header comment equals `gzComment(dst)` and a full decompression of `dst.gz` equals `dst`, finish the compaction (remove `dst`) and continue as the gz-only case. Otherwise keep today's behavior.
 
-`SyncFile` only sees files whose source still exists. When the source is gone, the compaction pass runs the same finish check on an idle raw backup that has a `dst.gz`: on a match it removes `dst` and counts the file in `Compacted` (and against the budget); otherwise it leaves both files and counts nothing. A live source's pair is left to `SyncFile`, which runs earlier in the same sync.
+`SyncFile` only sees files whose source still exists. When the source is gone, the compaction pass runs the same finish check on an idle raw backup that has a `dst.gz`: on a match it removes `dst` and counts the file in `Compacted` (and against the budget); otherwise it leaves both files and counts nothing in `Compacted`, though the attempt still uses the budget. A live source's pair is left to `SyncFile`, which runs earlier in the same sync.
 
-**Budget.** At most 256 MiB of raw input per run, counted before each file; one file larger than the budget is still compacted when it is the first of the run. On this machine the initial backlog takes about 45 runs (under 4 hours at the 5-minute interval).
+**Budget.** At most 256 MiB of raw input per run, counted before each file and for every attempt, failed or not, since a failed check may have read the whole file (#43); one file larger than the budget is still compacted when it is the first of the run. On this machine the initial backlog takes about 45 runs (under 4 hours at the 5-minute interval).
 
 **Report.** `Report` gains `Compacted int`; `seance sync` prints it; `last_sync.json` carries it. A failure is counted in `Errors` and logged like any per-file error; it never stops the backup pass, which runs first.
 

@@ -358,10 +358,90 @@ func TestRun_CompactBudget(t *testing.T) {
 	c := runFixture(t)
 	run(t, c)
 	compactLater(t)
-	for i, want := range []int{1, 1, 0} { // the first file of a run is allowed past the budget
-		if r := run(t, c); r.Compacted != want || r.Errors != 0 {
-			t.Fatalf("run %d = %+v, want Compacted %d", i, r, want)
+	dsts, _ := fixtureBackups(c)
+	// The first file of a run is allowed past the budget; the pass then stops before the second.
+	for i, want := range [][2]bool{{true, false}, {true, true}, {true, true}} {
+		if r := run(t, c); r.Errors != 0 || r.Compacted != map[int]int{0: 1, 1: 1, 2: 0}[i] {
+			t.Fatalf("run %d = %+v", i, r)
 		}
+		for j, dst := range dsts {
+			if got := exists(dst + ".gz"); got != want[j] || exists(dst) == want[j] {
+				t.Errorf("run %d: %s compacted = %v, want %v", i, dst, got, want[j])
+			}
+		}
+	}
+}
+
+// #43: a failed attempt may read the whole file, so it uses the budget too.
+func TestRun_CompactBudgetCountsFailedAttempts(t *testing.T) {
+	old := compactBudget
+	compactBudget = 1
+	t.Cleanup(func() { compactBudget = old })
+	afterGzFill = func(tmp string) { appendTo(t, tmp, []byte("x")) } // every check fails
+	t.Cleanup(func() { afterGzFill = func(string) {} })
+	c := runFixture(t)
+	run(t, c)
+	compactLater(t)
+	if r := run(t, c); r.Errors != 1 || r.Compacted != 0 {
+		t.Fatalf("r = %+v, want one failed attempt and then a stop for the budget", r)
+	}
+}
+
+// #43: walk errors in the compaction pass count as errors, and a dangling backups/<harness> is reported.
+func TestRun_CompactWalkErrorsCounted(t *testing.T) {
+	t.Run("unreadable directory", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory permissions")
+		}
+		c := runFixture(t)
+		run(t, c)
+		locked := c.BackupPath(source.Claude, "locked")
+		if err := os.Mkdir(locked, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(locked, 0o700) })
+		var log bytes.Buffer
+		r, err := Run(c, &log)
+		if err != nil || r.Errors != 1 || !strings.Contains(log.String(), "error: compact scan "+locked) {
+			t.Fatalf("r = %+v err = %v log = %q", r, err, log.String())
+		}
+	})
+	t.Run("dangling harness directory", func(t *testing.T) {
+		c := runFixture(t)
+		top := c.BackupPath(source.Codex, "")
+		if err := os.MkdirAll(filepath.Dir(top), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(t.TempDir(), "unmounted"), top); err != nil {
+			t.Fatal(err)
+		}
+		var log bytes.Buffer
+		if _, err := Run(c, &log); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(log.String(), "error: compact scan "+top+": "+top+" is a dangling symlink") {
+			t.Errorf("log = %q", log.String())
+		}
+	})
+}
+
+// #43: a compactable error (here dst.gz's name is too long to stat) is logged and counted.
+func TestRun_CompactableErrorCounted(t *testing.T) {
+	c := runFixture(t)
+	dst := c.BackupPath(source.Claude, "-Users-me-app/"+strings.Repeat("a", 248)+".jsonl") // dst.gz exceeds NAME_MAX
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dst, []byte("x\n"))
+	makeCold(t, dst)
+	compactLater(t)
+	var log bytes.Buffer
+	r, err := Run(c, &log)
+	if err != nil || r.Errors != 1 || !strings.Contains(log.String(), "error: compact "+dst+": ") {
+		t.Fatalf("r = %+v err = %v log = %q", r, err, log.String())
+	}
+	if string(read(t, dst)) != "x\n" {
+		t.Error("raw backup changed")
 	}
 }
 

@@ -226,6 +226,8 @@ func TestCompactable(t *testing.T) {
 		{"idle, source unchanged", "a.jsonl", now.Add(8 * day), nil, true},
 		{"not idle yet", "a.jsonl", now.Add(6 * day), nil, false},
 		{"source grew", "a.jsonl", now.Add(8 * day), func(t *testing.T, src, _ string) { appendTo(t, src, []byte("b\n")) }, false},
+		// Same size, rewritten after the backup: only the ctime check (upToDate) can refuse it.
+		{"source rewritten, same size", "a.jsonl", now.Add(8 * day), func(t *testing.T, src, _ string) { write(t, src, []byte("b\n")) }, false},
 		{"source missing", "a.jsonl", now.Add(8 * day), func(t *testing.T, src, _ string) {
 			if err := os.Remove(src); err != nil {
 				t.Fatal(err)
