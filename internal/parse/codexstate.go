@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -26,7 +27,7 @@ type Thread struct {
 }
 
 // CodexThreads reads the threads table from the highest-numbered state_N.sqlite. A missing DB yields an empty map
-// and no error; an unreadable one (open, query, or schema failure) yields an empty map and the error.
+// and no error; an unreadable one (copy, open, query, or schema failure) yields an empty map and the error.
 func CodexThreads(codexRoot string) (map[string]Thread, error) {
 	out := map[string]Thread{}
 	err := withCodexDB(codexRoot, "state", func(db *sql.DB) error {
@@ -137,6 +138,7 @@ func copyDB(src, dst string) error {
 		if slices.Equal(before, stats(src)) {
 			return nil
 		}
+		time.Sleep(50 * time.Millisecond) // let a burst of Codex writes settle before the next try
 	}
 	return fmt.Errorf("%s kept changing while it was copied", src)
 }

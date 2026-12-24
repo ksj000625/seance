@@ -181,6 +181,13 @@ func snapshot(t *testing.T, dir string) map[string]string {
 
 // Reading Codex DBs must not write under the Codex root, not even SQLite's -wal/-shm sidecars (#48).
 func TestCodexDBs_ReadWithoutWriting(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Cleanup(func() {
+		if left, _ := os.ReadDir(tmp); len(left) != 0 {
+			t.Errorf("temp copies left behind: %v", left)
+		}
+	})
 	t.Run("closed WAL database", func(t *testing.T) {
 		dir := t.TempDir()
 		mkDB(t, filepath.Join(dir, "state_1.sqlite"), `PRAGMA journal_mode=WAL`, threadsDDL, `INSERT INTO threads VALUES ('S','','','','')`)

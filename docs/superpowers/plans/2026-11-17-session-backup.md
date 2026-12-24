@@ -18,7 +18,7 @@
 - Data folder: `~/Library/Application Support/seance/` (`backups/`, `state.db`, `config.json`, `logs/sync.log`, `last_sync.json`)
 - No licensing or payment code. v1 is entirely free
 - **There is no code path that overwrites, truncates, or deletes existing bytes of a backup.** Previous generations are preserved with `os.Link`
-- **Source tool files (`~/.claude`, `~/.codex`) are read-only.** Exception: restore creating a new file in an empty slot. Codex `state_N.sqlite` and `thread_history_1.sqlite` are opened only with `?mode=ro`
+- **Source tool files (`~/.claude`, `~/.codex`) are read-only.** Exception: restore creating a new file in an empty slot. Codex `state_N.sqlite` and `thread_history_1.sqlite` are opened only with `?mode=ro` (superseded by #48: they are read from a temp copy, since `?mode=ro` still writes `-wal`/`-shm` files next to them)
 - Fixed values: comparison window `edgeSize = 4096`, launchd `StartInterval = 300`, first-copy compression for sources idle more than 7 days (`coldAfter = 7 * 24 * time.Hour`, gzip header comment `seance1 size=<n> head=<sha256 hex of first 4KB> tail=<sha256 hex of last 4KB>`), whole-file write floor of 1GB free (`minFreeBytes = 1 << 30`), warning thresholds of less than 10GB free on the volume holding `DataDir` (`10 << 30`) or more than 10 previous generations per file, title 60 characters (in runes), fallback title format `"Session 2006-01-02 15:04"` (local time), session key prefix minimum 8 characters
 - launchd label (provisional): `local.seance.sync`, plist path `~/Library/LaunchAgents/local.seance.sync.plist`
 - UI binds only to `127.0.0.1`, random token required
@@ -345,7 +345,7 @@ Run: `go test ./internal/parse/ -run Corpus -corpus ~/.claude/projects` (a test 
 - Produces:
   - `func Codex(r io.Reader) (Session, error)` — `NativeID`=`session_meta.payload.id`, `ParentID`=`parent_thread_id`, `CWD`, `StartedAt`=`payload.timestamp`, `HistoryMode`, `ResponseItems` = number of `response_item` lines
   - `type Thread struct { ID, Title, FirstUserMessage, CWD, RolloutPath string }`
-  - `func CodexThreads(codexRoot string) (map[string]Thread, error)` — opens the `state_*.sqlite` with the largest N as `file:<path>?mode=ro` and reads `threads`. If the file or column is missing, empty map + nil (fallback)
+  - `func CodexThreads(codexRoot string) (map[string]Thread, error)` — opens the `state_*.sqlite` with the largest N as `file:<path>?mode=ro` (now a temp copy, #48) and reads `threads`. If the file or column is missing, empty map + nil (fallback)
   - `func CodexHistoryItems(codexRoot string) (map[string]int, error)` — counts `thread_items` per `thread_id` in `thread_history_1.sqlite` (largest N, same approach). Empty map if missing
 
 - [ ] **Step 1: Failing tests** — `codex_basic.jsonl`: `session_meta` (id `T1`, session_id `T1`, cwd `/Users/me/app`, history_mode `paginated`), `turn_context`, user `response_item` (content with an `<environment_context>…</environment_context>` block + `input_text:"로그인 버그 고쳐줘"`), assistant `response_item` (`output_text:"수정했습니다"`), `event_msg`, unknown type `{"type":"future_thing"}`
