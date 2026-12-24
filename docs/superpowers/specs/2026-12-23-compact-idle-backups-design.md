@@ -28,7 +28,7 @@ The design doc §7 flowchart and the package comment in `internal/backup/syncfil
 
 ## Design
 
-**Candidate.** A raw backup `dst` (not `.gz`, not `.zst`, not a `.prev-*` generation) is compacted when all hold:
+**Candidate.** A raw backup `dst` named `*.jsonl` (so not `.gz`, not `.zst`, not a `.prev-*` generation) is compacted when all hold:
 - `dst`'s mtime (the t0 stamp of its last write) is more than `coldAfter` (7 days) before this run's t0, and not after t0;
 - its source is unchanged since that write (`size == dst size` and `upToDate`), or the source no longer exists;
 - `dst.gz` does not exist.

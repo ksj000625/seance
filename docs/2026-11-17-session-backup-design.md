@@ -171,7 +171,7 @@ flowchart TD
 - Concurrency guard: `flock` on `backups/.lock`. If a launchd run and a manual `seance sync` by the user overlap, the later one exits immediately
 - Previous generations are **never deleted automatically** (designer's call — the "losing past content is failure" principle). Instead, if free space on the volume holding the data folder drops below 10GB (as `df` reports it: APFS purgeable space is not counted, so Finder may show more) or a single file has more than 10 generations (= a sign that append-only is repeatedly being violated), a warning goes to `sync.log` and `seance doctor`. The total size of `backups/` is not a warning (a heavy user's sessions alone can exceed any fixed number); `seance doctor` shows it as information. If the disk fills up and writes fail, existing backups are left untouched and only that file is skipped
 
-**Compaction pass.** After the per-file loop, under the same lock, `seance sync` replaces idle raw backups with `.gz` copies (#20). A candidate is a regular raw backup (not `.gz`, `.zst`, or a `.prev-*` generation) whose mtime is more than 7 days before the run's `t0`, whose source is unchanged since that write or gone, and that has no `dst.gz` yet. The raw name is removed only after `dst.gz` is fsynced, renamed into place, and decompresses to exactly `dst`. If a compaction stopped before removing `dst` and the source is gone (so the per-file loop never sees it), the pass finishes it with the same check as `FIN` below. Each run reads at most 256 MiB of raw input (the first candidate is always allowed), so a large backlog spreads over many runs; the count goes to `Report.Compacted` and low-disk skips to `Skipped`. Details: [compaction design](superpowers/specs/2026-12-23-compact-idle-backups-design.md).
+**Compaction pass.** After the per-file loop, under the same lock, `seance sync` replaces idle raw backups with `.gz` copies (#20). A candidate is a regular raw backup named `*.jsonl` (so never `.gz`, `.zst`, or a `.prev-*` generation) whose mtime is more than 7 days before the run's `t0` and not after it, whose source is unchanged since that write or gone, and that has no `dst.gz` yet. The raw name is removed only after `dst.gz` is fsynced, renamed into place, its directory fsynced, and it decompresses to exactly `dst`. If a compaction stopped before removing `dst` and the source is gone (so the per-file loop never sees it), the pass finishes it with the same check as `FIN` above. Each run reads at most 256 MiB of raw input (the first candidate is always allowed), so a large backlog spreads over many runs; the count goes to `Report.Compacted` and low-disk skips to `Skipped`. Details: [compaction design](superpowers/specs/2026-12-23-compact-idle-backups-design.md).
 
 ### Compression at first copy
 
@@ -230,8 +230,9 @@ CREATE VIRTUAL TABLE fts USING fts5(
 - Session key rules:
   - Claude main session: filename UUID = `sessionId`
   - Claude subagent: files under `<session-UUID>/subagents/`. Parent = `claude:<session-UUID>`
-  - Codex: `session_meta.id` (thread id). `session_id` is not used. Measured on the author's machine: for normal sessions `session_id == id`; for subagents `session_id` is the parent's id and they have their own `id`. Older files have no `session_id` at all. If multiple rollouts share the same `id` (archive moves, possible resume copies), they are grouped into one session, and `primary_backup` is the backup corresponding to `threads.rollout_path` in `state_N.sqlite` → otherwise the largest file. Resume creating a new `id` has not been observed. If it ever happens, the session just shows up twice in the list; no data is lost
+  - Codex: `session_meta.id` (thread id). `session_id` is not used. Measured on the author's machine: for normal sessions `session_id == id`; for subagents `session_id` is the parent's id and they have their own `id`. Older files have no `session_id` at all. If multiple rollouts share the same `id` (archive moves, possible resume copies), they are grouped into one session, and `primary_backup` is the backup corresponding to `threads.rollout_path` in `state_N.sqlite` → otherwise the backup with the most parsed messages, then the larger file (a `.gz` compares by its compressed size). Resume creating a new `id` has not been observed. If it ever happens, the session just shows up twice in the list; no data is lost
   - Codex subagent: if `session_meta.parent_thread_id` is present, it is a child of that thread
+- Schema changes: there is no migration yet, and every current `state.db` has `user_version = 0`. `Reset` only deletes rows, so the first schema change must drop and recreate the tables (everything here can be rebuilt from the backups) and start setting `user_version`
 - `source_present`: 1 if any `source_path` among the session's backup files currently exists. For Codex, also check the `.zst`/archived paths for the same rollout filename
 
 ### Parsers (internal/parse)
@@ -259,7 +260,7 @@ For sessions with `history_mode=paginated`, if the rollout has 0 `response_item`
 
 ## 9. Search
 
-- FTS5 `trigram` tokenizer. The default `unicode61` splits Korean (and other CJK) text only on whitespace, so a search for "백업" ("backup") can't find "백업엔진" ("backup engine"). trigram supports substring matching for 3 or more characters. Queries of 2 characters or fewer fall back to `LIKE` (slow but exact)
+- FTS5 `trigram` tokenizer. The default `unicode61` splits Korean (and other CJK) text only on whitespace, so a search for "백업" ("backup") can't find "백업엔진" ("backup engine"). trigram supports substring matching for 3 or more characters. Queries of 2 characters or fewer fall back to `LIKE` (slower; a plain substring match that, like SQLite's `LIKE`, folds case for ASCII letters only)
 - Results: grouped per session into one card (title, project cwd, last activity, one `snippet()`, whether the source was deleted; if the match is in a subagent, it is lifted to and shown under the parent session)
 - Ordering: `bm25`, then last_activity
 
@@ -285,6 +286,8 @@ Rules:
 4. Create parent folders if missing (when an entire Claude project folder was deleted)
 5. The restored file's mtime becomes the current time → the Claude 30-day sweep won't immediately delete it again. Evidence measured on the author's machine: sessions whose first `timestamp` is older than 30 days but whose last modification is within 30 days were not deleted → the sweep is based on last modification time, not first-record time
 6. When done, show the resume command
+
+   Current limit: restoring a Claude subagent by its own key restores only that subagent's file, and the resume line it prints names the subagent, which `claude --resume` cannot open. Restore the parent session instead; it brings back the main file and every missing subagent file.
 7. On the next sync the restored file is picked up again as a source, it matches the existing backup (edge hashes for a raw backup, the header record for a `.gz`), and backup simply continues
 
 **Codex constraint**: if `codex delete` also removes the `threads` row in `state_N.sqlite`, putting the rollout back alone may not let `codex resume` find it. This will be measured on the author's machine in build phase 1. If it doesn't work, v1 hides the Codex restore button and offers only the raw viewer (we never write to the Codex `state` DB — the principle of never modifying source tool files).
