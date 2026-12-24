@@ -30,7 +30,9 @@ var beforeRawRemove = func() error { return nil }
 var afterGzFill = func(tmp string) {}
 
 // compactPass replaces idle raw backups with .gz copies until compactBudget is used (design doc for #20).
-// Per-file failures are logged and counted in r; they never stop the pass.
+// Every attempt counts toward the budget, failed or not, since each one may read the whole file (#43);
+// a permission error, which fails before reading, does not.
+// Per-file and walk failures are logged and counted in r; they never stop the pass.
 func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
 	var used int64
 	for _, h := range []source.Harness{source.Claude, source.Codex} {
@@ -39,6 +41,7 @@ func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
 		stop := false
 		err := source.WalkBackups(c, h, func(dst string, d fs.DirEntry, err error) error {
 			if err != nil {
+				r.Errors++
 				fmt.Fprintf(log, "error: compact scan %s: %v\n", dst, err)
 				if d != nil && d.IsDir() {
 					return fs.SkipDir
@@ -79,6 +82,11 @@ func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
 			} else {
 				err = compactFile(dst, t0) // its own dst.gz check reports any other Lstat error
 			}
+			// Any attempt may have read the whole file, so it uses the budget (#43), except a permission
+			// error: it fails before reading, and charging it every run would starve the files after it.
+			if !errors.Is(err, fs.ErrPermission) {
+				used += fi.Size()
+			}
 			switch {
 			case errors.Is(err, ErrLowDisk):
 				// Free space won't come back within this run: one skip, not the whole backlog every run.
@@ -90,11 +98,18 @@ func compactPass(c source.Config, t0 time.Time, log io.Writer, r *Report) {
 				fmt.Fprintf(log, "error: %v\n", err) // err already reads "compact <path>: ..."
 			case done:
 				r.Compacted++
-				used += fi.Size()
 			}
 			return nil
 		})
-		if err != nil && !errors.Is(err, fs.ErrNotExist) { // not exist: no backups for this harness yet
+		if errors.Is(err, fs.ErrNotExist) {
+			if _, lerr := os.Lstat(top); lerr == nil {
+				err = fmt.Errorf("%s is a dangling symlink: %w", top, err) // unmounted volume, say
+			} else {
+				err = nil // no backups for this harness yet
+			}
+		}
+		if err != nil {
+			r.Errors++
 			fmt.Fprintf(log, "error: compact scan %s: %v\n", top, err)
 		}
 		if stop {
