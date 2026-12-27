@@ -131,3 +131,17 @@ func TestRunRestoreAndResume_Branches(t *testing.T) {
 		t.Errorf("subagent after rerun: %q, %v", b, err)
 	}
 }
+
+func TestRunRestore_SubagentRestoresParent(t *testing.T) {
+	_, main, sub, subID := cliSession(t)
+	for _, p := range []string{main, sub} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, stdout, stderr := capture(t, func() int { return runRestore([]string{subID}) })
+	if code != 0 || !strings.Contains(stdout, "restored "+main) || !strings.Contains(stdout, "restored "+sub) ||
+		!strings.Contains(stdout, "claude --resume "+cliUUID) || !strings.Contains(stderr, "restoring its parent session") {
+		t.Errorf("restore subagent: %d %q %q", code, stdout, stderr)
+	}
+}

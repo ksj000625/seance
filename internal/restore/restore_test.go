@@ -727,3 +727,41 @@ func TestRestore_MarksSourcePresent(t *testing.T) {
 		t.Errorf("Present after restore = %v, %v", ok, err)
 	}
 }
+
+// A subagent cannot be resumed on its own, so restoring one restores its parent session (#53).
+func TestRestore_SubagentKeyRestoresParent(t *testing.T) {
+	c, db := setup(t)
+	main, a, b := claudeSession(t, c, db)
+	remove(t, main, a, b)
+	kids, err := db.Children("claude:" + uuid1)
+	if err != nil || len(kids) != 2 {
+		t.Fatalf("children = %v, %v", kids, err)
+	}
+	r, err := Restore(db, c, kids[0].Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{main, a, b} {
+		if !has(r.Restored, p) {
+			t.Errorf("%s not in Restored %v", p, r.Restored)
+		}
+	}
+	if !strings.Contains(r.ResumeLine, "claude --resume "+uuid1) {
+		t.Errorf("ResumeLine = %q, want the parent's", r.ResumeLine)
+	}
+
+	// Parent not indexed: nothing to resume, so nothing is written.
+	remove(t, main, a, b)
+	if _, err := db.Exec(`DELETE FROM sessions WHERE session_key = ?`, "claude:"+uuid1); err != nil {
+		t.Fatal(err)
+	}
+	r, err = Restore(db, c, kids[0].Key)
+	if err == nil || len(r.Restored) != 0 {
+		t.Errorf("orphan subagent: %+v, %v", r, err)
+	}
+	for _, p := range []string{main, a, b} {
+		if _, err := os.Lstat(p); err == nil {
+			t.Errorf("%s written for an orphan subagent", p)
+		}
+	}
+}

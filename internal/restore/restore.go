@@ -81,6 +81,7 @@ func CanRestore(s index.SessionRow) bool { return !s.SourcePresent && supported(
 // Subagent files go first and a failed one does not stop the rest; the main file goes last.
 // If the main file is already there (a rerun after a failed subagent file, #42), Restore fills only the
 // missing subagent files, and returns ErrSourcePresent when there is nothing to fill.
+// A Claude subagent key restores its parent session instead.
 func Restore(db *index.DB, c source.Config, key string) (Result, error) {
 	var r Result
 	s, err := db.Session(key)
@@ -89,6 +90,14 @@ func Restore(db *index.DB, c source.Config, key string) (Result, error) {
 	}
 	if !supported(s.Harness) {
 		return r, ErrUnsupported
+	}
+	if s.Harness == "claude" && s.ParentKey != "" {
+		// A subagent cannot be resumed on its own: restore its parent session, which brings it back too (#53).
+		p, err := db.Session(s.ParentKey)
+		if err != nil {
+			return r, fmt.Errorf("restore %s: a subagent session, and its parent session %s is not indexed: %v", key, s.ParentKey, err)
+		}
+		s, key = p, p.Key
 	}
 	main, err := mainFile(db, s)
 	if err != nil {

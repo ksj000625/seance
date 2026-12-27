@@ -97,6 +97,9 @@ func runRestore(args []string) int {
 	if !ok {
 		return 1
 	}
+	if s.Harness == "claude" && s.ParentKey != "" {
+		fmt.Fprintln(os.Stderr, "restore: this is a subagent session; restoring its parent session")
+	}
 	r, err := restore.Restore(db, c, s.Key)
 	for _, p := range r.Restored {
 		fmt.Println("restored", p)
