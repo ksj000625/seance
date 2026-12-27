@@ -280,15 +280,13 @@ For sessions with `history_mode=paginated`, if the rollout has 0 `response_item`
 ### Restore (`seance restore <key>`)
 
 Rules:
-1. Target = the session's `primary_backup` → its `source_path`. For Claude, subagent files come along too (each to its own source path)
+1. Target = the session's `primary_backup` → its `source_path`. For Claude, subagent files come along too (each to its own source path). A Claude subagent key restores its parent session, since a subagent cannot be resumed on its own (#53); if the parent is not indexed, nothing is written
 2. If a file **already exists at the target path, that file is skipped** (there is no overwrite path). If the main session file already exists, only missing Claude subagent files are restored, so a rerun after a failed subagent file finishes the job (#42); if nothing is missing, exit with "the source is still alive, resume it instead"
 3. Writing: copy to a `.seance-restore-<pid>` temp file in the same folder (decompressing if the backup is `.gz`) and fsync → `os.Link(tmp, target)` → delete tmp. `link` fails if the target exists, so even a race between the check and the write cannot overwrite anything
 4. Create parent folders if missing (when an entire Claude project folder was deleted)
 5. The restored file's mtime becomes the current time → the Claude 30-day sweep won't immediately delete it again. Evidence measured on the author's machine: sessions whose first `timestamp` is older than 30 days but whose last modification is within 30 days were not deleted → the sweep is based on last modification time, not first-record time
 6. When done, show the resume command
 7. On the next sync the restored file is picked up again as a source, it matches the existing backup (edge hashes for a raw backup, the header record for a `.gz`), and backup simply continues
-
-Current limit (#53): restoring a Claude subagent by its own key restores only that subagent's file, and the resume line it prints names the subagent, which `claude --resume` cannot open. Restore the parent session instead; it brings back the main file and every missing subagent file.
 
 **Codex constraint**: if `codex delete` also removes the `threads` row in `state_N.sqlite`, putting the rollout back alone may not let `codex resume` find it. This will be measured on the author's machine in build phase 1. If it doesn't work, v1 hides the Codex restore button and offers only the raw viewer (we never write to the Codex `state` DB — the principle of never modifying source tool files).
 
