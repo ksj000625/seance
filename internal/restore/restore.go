@@ -94,8 +94,10 @@ func Restore(db *index.DB, c source.Config, key string) (Result, error) {
 	if s.Harness == "claude" && s.ParentKey != "" {
 		// A subagent cannot be resumed on its own: restore its parent session, which brings it back too (#53).
 		p, err := db.Session(s.ParentKey)
-		if err != nil {
-			return r, fmt.Errorf("restore %s: a subagent session, and its parent session %s is not indexed: %v", key, s.ParentKey, err)
+		if errors.Is(err, index.ErrNotFound) {
+			return r, fmt.Errorf("restore %s: a subagent session whose parent session %s is not indexed", key, s.ParentKey)
+		} else if err != nil {
+			return r, err
 		}
 		s, key = p, p.Key
 	}

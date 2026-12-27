@@ -750,13 +750,23 @@ func TestRestore_SubagentKeyRestoresParent(t *testing.T) {
 		t.Errorf("ResumeLine = %q, want the parent's", r.ResumeLine)
 	}
 
+	// Parent main present, one subagent missing: only that file is written, and a rerun has nothing to do.
+	remove(t, a)
+	r, err = Restore(db, c, kids[0].Key)
+	if err != nil || len(r.Restored) != 1 || r.Restored[0] != a || !has(r.Skipped, main) || !has(r.Skipped, b) {
+		t.Errorf("fill one subagent: %+v, %v", r, err)
+	}
+	if r, err := Restore(db, c, kids[0].Key); !errors.Is(err, ErrSourcePresent) || len(r.Restored) != 0 {
+		t.Errorf("rerun: %+v, %v", r, err)
+	}
+
 	// Parent not indexed: nothing to resume, so nothing is written.
 	remove(t, main, a, b)
 	if _, err := db.Exec(`DELETE FROM sessions WHERE session_key = ?`, "claude:"+uuid1); err != nil {
 		t.Fatal(err)
 	}
 	r, err = Restore(db, c, kids[0].Key)
-	if err == nil || len(r.Restored) != 0 {
+	if err == nil || !strings.Contains(err.Error(), "is not indexed") || len(r.Restored) != 0 {
 		t.Errorf("orphan subagent: %+v, %v", r, err)
 	}
 	for _, p := range []string{main, a, b} {

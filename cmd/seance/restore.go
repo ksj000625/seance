@@ -97,8 +97,12 @@ func runRestore(args []string) int {
 	if !ok {
 		return 1
 	}
+	resumeID := args[0]
 	if s.Harness == "claude" && s.ParentKey != "" {
-		fmt.Fprintln(os.Stderr, "restore: this is a subagent session; restoring its parent session")
+		if p, err := db.Session(s.ParentKey); err == nil {
+			resumeID = p.NativeID
+			fmt.Fprintf(os.Stderr, "restore: this is a subagent session; restoring its parent session %s\n", p.NativeID)
+		}
 	}
 	r, err := restore.Restore(db, c, s.Key)
 	for _, p := range r.Restored {
@@ -112,7 +116,7 @@ func runRestore(args []string) int {
 	}
 	switch {
 	case errors.Is(err, restore.ErrSourcePresent):
-		fmt.Fprintf(os.Stderr, "restore: the session file still exists, resume it instead: seance resume %s\n", args[0])
+		fmt.Fprintf(os.Stderr, "restore: the session file still exists, resume it instead: seance resume %s\n", resumeID)
 		return 1
 	case errors.Is(err, restore.ErrUnsupported):
 		fmt.Fprintf(os.Stderr, "restore: %v (%s)\n", err, s.Harness)
