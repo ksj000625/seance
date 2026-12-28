@@ -298,24 +298,26 @@ func TestCompactable(t *testing.T) {
 // The header record's windows: the whole file under edgeSize, overlapping between edgeSize and twice it.
 func TestGzComment_Windows(t *testing.T) {
 	for _, size := range []int{0, 10, edgeSize, edgeSize + 904, 3 * edgeSize} {
-		data := make([]byte, size)
-		for i := range data {
-			data[i] = byte(i % 251)
-		}
-		p := filepath.Join(t.TempDir(), "a.jsonl")
-		if err := os.WriteFile(p, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		f, err := os.Open(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := gzComment(f, int64(size))
-		f.Close()
-		n := min(edgeSize, size)
-		want := fmt.Sprintf("seance1 size=%d head=%x tail=%x", size, sha256.Sum256(data[:n]), sha256.Sum256(data[size-n:]))
-		if err != nil || got != want {
-			t.Errorf("size %d: %q, %v; want %q", size, got, err, want)
-		}
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			data := make([]byte, size)
+			for i := range data {
+				data[i] = byte(i % 251)
+			}
+			p := filepath.Join(t.TempDir(), "a.jsonl")
+			if err := os.WriteFile(p, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Open(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := gzComment(f, int64(size))
+			f.Close()
+			n := min(edgeSize, size)
+			want := fmt.Sprintf("seance1 size=%d head=%x tail=%x", size, sha256.Sum256(data[:n]), sha256.Sum256(data[size-n:]))
+			if err != nil || got != want {
+				t.Errorf("%q, %v; want %q", got, err, want)
+			}
+		})
 	}
 }

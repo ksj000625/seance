@@ -49,7 +49,13 @@ func TestServe_WaitsForInFlightRequest(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		got <- string(b)
 	}()
-	<-started
+	select {
+	case <-started:
+	case body := <-got:
+		t.Fatalf("request ended before the handler ran: %q", body)
+	case <-time.After(10 * time.Second):
+		t.Fatal("handler never started")
+	}
 	cancel()
 	select {
 	case err := <-served:
@@ -57,8 +63,13 @@ func TestServe_WaitsForInFlightRequest(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 	close(release)
-	if err := <-served; err != nil {
-		t.Errorf("serve = %v", err)
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Errorf("serve = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not return after the request finished")
 	}
 	if body := <-got; body != "done" {
 		t.Errorf("in-flight response = %q", body)

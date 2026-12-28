@@ -104,6 +104,14 @@ func TestRotateLog(t *testing.T) {
 	if b, err := os.ReadFile(log); err != nil || string(b) != "small\n" {
 		t.Errorf("small log rotated: %q, %v", b, err)
 	}
+	// Exactly maxLogBytes is not over the limit.
+	if err := os.WriteFile(log, bytes.Repeat([]byte("x"), maxLogBytes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rotateLog(log)
+	if _, err := os.Stat(log + ".1"); !os.IsNotExist(err) {
+		t.Errorf("log at the limit rotated: %v", err)
+	}
 	big := bytes.Repeat([]byte("x"), maxLogBytes+1)
 	if err := os.WriteFile(log+".1", []byte("old\n"), 0o600); err != nil {
 		t.Fatal(err)

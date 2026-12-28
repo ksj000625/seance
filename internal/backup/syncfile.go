@@ -385,7 +385,7 @@ func writeTmpChecked(target string, t0 time.Time, fill func(io.Writer) error, ch
 	return nil
 }
 
-// genNow stamps generation names; a test hook, so a name collision can be forced.
+// genNow stamps generation names. TestSyncFile_GenerationNameCollision pins it to force a collision.
 var genNow = time.Now
 
 func prevName(dst string, now time.Time, n int) string {
