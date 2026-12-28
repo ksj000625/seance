@@ -257,9 +257,24 @@ func (s *server) session(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	resume, canRestore := restore.ShellLine(sess), restore.CanRestore(sess)
+	var parent *index.SessionRow
+	if sess.Harness == "claude" && sess.ParentKey != "" {
+		// A Claude subagent cannot be resumed on its own; resume and restore go through its parent (#53).
+		resume, canRestore = "", false
+		p, err := s.db.Session(sess.ParentKey)
+		if err != nil && !errors.Is(err, index.ErrNotFound) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if err == nil {
+			parent, resume = &p, restore.ShellLine(p)
+			canRestore = restore.CanRestore(p) || restore.CanRestore(sess)
+		}
+	}
 	s.render(w, "session", map[string]any{
-		"Nav": nav, "S": sess, "Children": kids, "Raw": raws, "Messages": msgs, "ReadErr": readErr,
-		"Resume": restore.ShellLine(sess), "CanRestore": restore.CanRestore(sess), "Token": s.token,
+		"Nav": nav, "S": sess, "Parent": parent, "Children": kids, "Raw": raws, "Messages": msgs, "ReadErr": readErr,
+		"Resume": resume, "CanRestore": canRestore, "Token": s.token,
 	})
 }
 
@@ -304,6 +319,10 @@ func (s *server) restore(w http.ResponseWriter, r *http.Request) {
 	}
 	key := r.PathValue("key")
 	res, err := restore.Restore(s.db, s.c, key)
+	// Restore works on a Claude subagent's parent session (#53), so the hint and the redirect name the parent.
+	if sess, serr := s.db.Session(key); serr == nil && sess.Harness == "claude" && sess.ParentKey != "" {
+		key = sess.ParentKey
+	}
 	switch {
 	case errors.Is(err, index.ErrNotFound):
 		http.NotFound(w, r)
@@ -311,6 +330,8 @@ func (s *server) restore(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "restore: the session file still exists; nothing was written. Resume it instead.", http.StatusConflict)
 	case errors.Is(err, restore.ErrUnsupported):
 		http.Error(w, "restore: "+err.Error(), http.StatusBadRequest)
+	case errors.Is(err, restore.ErrNoParent):
+		http.Error(w, "restore: "+err.Error(), http.StatusConflict)
 	case err != nil:
 		msg := "restore: " + err.Error()
 		if len(res.Failed) > 0 {

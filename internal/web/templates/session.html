@@ -3,9 +3,11 @@
 <h1>{{or .S.Title .S.NativeID}}</h1>
 <div class="meta"><span class="badge">{{.S.Harness}}</span><span class="path">{{.S.CWD}}</span><time>{{when .S.StartedAt}} → {{when .S.LastActivity}}</time></div>
 {{if not .S.SourcePresent}}<p class="alert">⚠ source deleted ({{when .S.MissingSince}}). The backup below is the only copy.</p>{{end}}
+{{if .Parent}}<p>Subagent of <a href="/s/{{pathesc .Parent.Key}}">{{or .Parent.Title .Parent.NativeID}}</a>; resume and restore work on that session.</p>
+{{else if .S.ParentKey}}{{if eq .S.Harness "claude"}}<p class="alert">This subagent's parent session is not indexed, so it cannot be resumed or restored.</p>{{end}}{{end}}
 <div class="actions">
-<code class="cmd">{{.Resume}}</code>
-<button type="button" class="copy" data-copy="{{.Resume}}">Copy resume command</button>
+{{if .Resume}}<code class="cmd">{{.Resume}}</code>
+<button type="button" class="copy" data-copy="{{.Resume}}">Copy resume command</button>{{end}}
 {{if .CanRestore}}<form class="inline" action="/s/{{pathesc .S.Key}}/restore" method="post"><input type="hidden" name="token" value="{{.Token}}"><button type="submit" class="primary">Restore</button></form>{{end}}
 </div>
 {{if .Children}}<details class="box"><summary>{{len .Children}} subagents</summary><ul>

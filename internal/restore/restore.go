@@ -22,6 +22,7 @@ const codexRestoreSupported = true
 var (
 	ErrSourcePresent = errors.New("original session file still exists")
 	ErrUnsupported   = errors.New("restore not supported for this harness")
+	ErrNoParent      = errors.New("subagent session whose parent session is not indexed")
 )
 
 // Result lists what Restore wrote and skipped.
@@ -95,7 +96,7 @@ func Restore(db *index.DB, c source.Config, key string) (Result, error) {
 		// A subagent cannot be resumed on its own: restore its parent session, which brings it back too (#53).
 		p, err := db.Session(s.ParentKey)
 		if errors.Is(err, index.ErrNotFound) {
-			return r, fmt.Errorf("restore %s: a subagent session whose parent session %s is not indexed", key, s.ParentKey)
+			return r, fmt.Errorf("restore %s: %w (%s)", key, ErrNoParent, s.ParentKey)
 		} else if err != nil {
 			return r, err
 		}
