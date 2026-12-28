@@ -766,7 +766,7 @@ func TestRestore_SubagentKeyRestoresParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err = Restore(db, c, kids[0].Key)
-	if err == nil || !strings.Contains(err.Error(), "is not indexed") || len(r.Restored) != 0 {
+	if err == nil || !errors.Is(err, ErrNoParent) || len(r.Restored) != 0 {
 		t.Errorf("orphan subagent: %+v, %v", r, err)
 	}
 	for _, p := range []string{main, a, b} {

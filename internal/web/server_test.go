@@ -447,3 +447,39 @@ func TestUI_TreeEscapesLabels(t *testing.T) {
 		t.Errorf("label not escaped: %s", body)
 	}
 }
+
+// A subagent page resumes and restores through its parent session (#56).
+func TestUI_SubagentPageUsesParent(t *testing.T) {
+	f := setup(t)
+	write(t, f.c.BackupPath(source.Claude, proj+"/"+uuid1+"/subagents/agent-a.jsonl"), jsonl("/Users/me/app", "sub task"))
+	f.session(t, mainRel, jsonl("/Users/me/app", "parent task"), false)
+	sub := "claude-sub:" + proj + "/" + uuid1 + "/subagents/agent-a.jsonl"
+	body := f.get(t, detail(sub)).Body.String()
+	if !strings.Contains(body, "claude --resume "+uuid1) || strings.Contains(body, "--resume agent-a") ||
+		!strings.Contains(body, `href="`+detail(key1)+`"`) || !strings.Contains(body, "Restore") {
+		t.Errorf("subagent page: %s", body)
+	}
+	w := f.do(t, "POST", detail(sub)+"/restore", true, url.Values{"token": {tok}})
+	wantCode(t, w, http.StatusSeeOther)
+	if loc := w.Header().Get("Location"); loc != detail(key1) {
+		t.Errorf("redirect to %q, want the parent", loc)
+	}
+	if _, err := os.Lstat(f.src()); err != nil {
+		t.Errorf("parent main file not restored: %v", err)
+	}
+}
+
+func TestUI_OrphanSubagent(t *testing.T) {
+	f := setup(t)
+	write(t, f.c.BackupPath(source.Claude, proj+"/"+uuid1+"/subagents/agent-a.jsonl"), jsonl("/Users/me/app", "sub task"))
+	if _, err := f.db.Update(f.c, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	sub := "claude-sub:" + proj + "/" + uuid1 + "/subagents/agent-a.jsonl"
+	w := f.get(t, detail(sub))
+	wantCode(t, w, 200)
+	if body := w.Body.String(); strings.Contains(body, "--resume") || strings.Contains(body, "/restore") || !strings.Contains(body, "not indexed") {
+		t.Errorf("orphan subagent page: %s", body)
+	}
+	wantCode(t, f.do(t, "POST", detail(sub)+"/restore", true, url.Values{"token": {tok}}), http.StatusConflict)
+}
