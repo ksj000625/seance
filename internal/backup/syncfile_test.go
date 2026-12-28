@@ -260,17 +260,16 @@ func TestSyncFile_GenerationNameCollision(t *testing.T) {
 	src, dst := paths(t, "a.jsonl")
 	write(t, src, []byte("one\none\n"))
 	sync(t, src, dst, Copy)
-	// Start early in a second so both generations get the same timestamp.
-	for time.Now().Nanosecond() > 500_000_000 {
-		time.Sleep(10 * time.Millisecond)
-	}
+	// A fixed clock, so both generations get the same timestamp.
+	fixed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local)
+	genNow = func() time.Time { return fixed }
+	t.Cleanup(func() { genNow = time.Now })
 	write(t, src, []byte("two\n"))
 	sync(t, src, dst, Generation)
 	write(t, src, []byte("3\n"))
 	sync(t, src, dst, Generation)
 	prev := globN(t, dst+".prev-*", 2)
-	if !strings.HasSuffix(prev[0], "-1") || !strings.HasSuffix(prev[1], "-2") ||
-		strings.TrimSuffix(prev[0], "-1") != strings.TrimSuffix(prev[1], "-2") {
+	if prev[0] != dst+".prev-20260102T030405-1" || prev[1] != dst+".prev-20260102T030405-2" {
 		t.Fatalf("prev names = %v, want the same timestamp with -1 and -2", prev)
 	}
 	assertEqual(t, prev[0], []byte("one\none\n"))

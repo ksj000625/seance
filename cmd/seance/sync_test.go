@@ -92,3 +92,30 @@ func TestIndexBackups(t *testing.T) {
 		t.Errorf("stdout = %q", out.String())
 	}
 }
+
+func TestRotateLog(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "sync.log")
+	rotateLog(log) // missing: nothing to do, no panic
+	if err := os.WriteFile(log, []byte("small\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rotateLog(log)
+	if b, err := os.ReadFile(log); err != nil || string(b) != "small\n" {
+		t.Errorf("small log rotated: %q, %v", b, err)
+	}
+	big := bytes.Repeat([]byte("x"), maxLogBytes+1)
+	if err := os.WriteFile(log+".1", []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rotateLog(log)
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Errorf("big log still in place: %v", err)
+	}
+	if b, err := os.ReadFile(log + ".1"); err != nil || !bytes.Equal(b, big) {
+		t.Errorf(".1 is not the rotated log: %d bytes, %v", len(b), err)
+	}
+}

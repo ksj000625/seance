@@ -297,7 +297,7 @@ func linkPrev(path string) error {
 			return nil
 		}
 	}
-	now := time.Now()
+	now := genNow()
 	for n := 1; ; n++ {
 		err := os.Link(path, prevName(path, now, n))
 		if !os.IsExist(err) {
@@ -384,6 +384,9 @@ func writeTmpChecked(target string, t0 time.Time, fill func(io.Writer) error, ch
 	}
 	return nil
 }
+
+// genNow stamps generation names; a test hook, so a name collision can be forced.
+var genNow = time.Now
 
 func prevName(dst string, now time.Time, n int) string {
 	return dst + ".prev-" + now.Format("20060102T150405") + "-" + strconv.Itoa(n)
