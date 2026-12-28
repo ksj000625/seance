@@ -319,6 +319,10 @@ func (s *server) restore(w http.ResponseWriter, r *http.Request) {
 	}
 	key := r.PathValue("key")
 	res, err := restore.Restore(s.db, s.c, key)
+	// Restore works on a Claude subagent's parent session (#53), so the hint and the redirect name the parent.
+	if sess, serr := s.db.Session(key); serr == nil && sess.Harness == "claude" && sess.ParentKey != "" {
+		key = sess.ParentKey
+	}
 	switch {
 	case errors.Is(err, index.ErrNotFound):
 		http.NotFound(w, r)
@@ -336,9 +340,6 @@ func (s *server) restore(w http.ResponseWriter, r *http.Request) {
 		}
 		http.Error(w, msg, http.StatusInternalServerError)
 	default:
-		if sess, err := s.db.Session(key); err == nil && sess.Harness == "claude" && sess.ParentKey != "" {
-			key = sess.ParentKey // Restore brought back the parent session; show it
-		}
 		http.Redirect(w, r, "/s/"+url.PathEscape(key), http.StatusSeeOther)
 	}
 }

@@ -469,6 +469,22 @@ func TestUI_SubagentPageUsesParent(t *testing.T) {
 	}
 }
 
+// Parent present, subagent deleted: only the subagent page offers Restore, so it must show and work.
+func TestUI_SubagentPageRestoresMissingSubagent(t *testing.T) {
+	f := setup(t)
+	rel := proj + "/" + uuid1 + "/subagents/agent-a.jsonl"
+	write(t, f.c.BackupPath(source.Claude, rel), jsonl("/Users/me/app", "sub task"))
+	f.session(t, mainRel, jsonl("/Users/me/app", "parent task"), true)
+	sub := "claude-sub:" + rel
+	if body := f.get(t, detail(sub)).Body.String(); !strings.Contains(body, "/restore") {
+		t.Errorf("no Restore on a deleted subagent with a present parent: %s", body)
+	}
+	wantCode(t, f.do(t, "POST", detail(sub)+"/restore", true, url.Values{"token": {tok}}), http.StatusSeeOther)
+	if _, err := os.Lstat(filepath.Join(f.c.ClaudeRoot, filepath.FromSlash(rel))); err != nil {
+		t.Errorf("subagent file not restored: %v", err)
+	}
+}
+
 func TestUI_OrphanSubagent(t *testing.T) {
 	f := setup(t)
 	write(t, f.c.BackupPath(source.Claude, proj+"/"+uuid1+"/subagents/agent-a.jsonl"), jsonl("/Users/me/app", "sub task"))
