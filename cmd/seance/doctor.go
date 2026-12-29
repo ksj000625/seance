@@ -267,7 +267,7 @@ func mcpChecks() []check {
 		ch := check{"mcp: " + c.Bin, true, ""}
 		if _, err := lookPath(c.Bin); err != nil {
 			ch.Detail = "not installed"
-		} else if out, err := runCLI(c.Bin, c.Get(exe)...); err != nil || strings.Contains(out, "No MCP server named") {
+		} else if out, err := runCLI(c.Bin, c.Get(exe)...); err != nil || strings.Contains(out, mcpNotRegistered) {
 			ch.Detail = "not registered; run seance install"
 		} else if exeErr != nil {
 			ch.Detail = "registered (current binary unknown)"

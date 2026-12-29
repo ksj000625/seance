@@ -123,14 +123,21 @@ func setupMCP(w io.Writer, in io.Reader, exe string, noMCP bool) {
 	}
 }
 
+// mcpNotRegistered is what both claude and codex print when no server has the name.
+const mcpNotRegistered = "No MCP server named"
+
 func teardownMCP(w io.Writer) {
 	for _, c := range mcpClients {
 		if _, err := lookPath(c.Bin); err != nil {
 			continue
 		}
-		if out, err := runCLI(c.Bin, c.Remove("")...); err != nil {
-			fmt.Fprintf(w, "seance not removed from %s (not registered, or: %v: %s)\n", c.Label, err, strings.TrimSpace(out))
-		} else {
+		out, err := runCLI(c.Bin, c.Remove("")...)
+		switch {
+		case strings.Contains(out, mcpNotRegistered): // codex exits 0 here
+			fmt.Fprintf(w, "seance was not registered with %s\n", c.Label)
+		case err != nil:
+			fmt.Fprintf(w, "seance not removed from %s: %v: %s\n", c.Label, err, strings.TrimSpace(out))
+		default:
 			fmt.Fprintf(w, "removed seance from %s\n", c.Label)
 		}
 	}

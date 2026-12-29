@@ -163,9 +163,22 @@ func TestTeardownMCP(t *testing.T) {
 	out.Reset()
 	teardownMCP(&out)
 	if strings.Contains(out.String(), "removed seance from Claude Code") ||
-		!strings.Contains(out.String(), "seance not removed from Claude Code (not registered, or: exit status 1: boom)") ||
+		!strings.Contains(out.String(), "seance not removed from Claude Code: exit status 1: boom") ||
 		!strings.Contains(out.String(), "removed seance from Codex") {
 		t.Errorf("output:\n%s", out.String())
+	}
+
+	// Real outputs when nothing is registered: claude exits 1, codex exits 0.
+	runCLI = func(name string, args ...string) (string, error) {
+		if name == "claude" {
+			return `No MCP server named "seance" in user scope` + "\n", errors.New("exit status 1")
+		}
+		return "No MCP server named 'seance' found.\n", nil
+	}
+	out.Reset()
+	teardownMCP(&out)
+	if got := out.String(); got != "seance was not registered with Claude Code\nseance was not registered with Codex\n" {
+		t.Errorf("output:\n%s", got)
 	}
 }
 
