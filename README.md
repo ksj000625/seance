@@ -2,7 +2,7 @@
 
 English · [한국어](README.ko.md)
 
-**A safety net for your AI coding sessions on macOS.** seance quietly backs up your [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and [Codex CLI](https://github.com/openai/codex) sessions, lets you search all of them in one place, and **brings back a deleted session so you can resume it exactly where you left off.**
+seance is a macOS CLI that backs up your [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and [Codex CLI](https://github.com/openai/codex) sessions, lets you search all of them in one place, and brings back a deleted session so you can resume it where you left off.
 
 ## Why
 
@@ -15,12 +15,10 @@ Once the file is gone, `claude --resume` and `codex resume` can no longer find i
 
 ## What it does
 
-| | |
-|---|---|
-| 🗄️ **Backs up** | Every 5 minutes, copies new and changed session files byte for byte. Nothing to remember to run; a backup is at most 5 minutes behind. |
-| 🔍 **Finds** | One list and one full-text search across both tools, grouped by project, in the terminal or a local web UI. |
-| ↩️ **Resumes** | Runs (or prints) the exact `cd … && claude --resume …` / `codex resume …` command for any session. |
-| 🪄 **Restores** | Puts a deleted session back at its original path, so the tool can resume it again. |
+- **Back up.** Every 5 minutes, copies new and changed session files byte for byte. Nothing to run by hand; a backup is at most 5 minutes behind.
+- **Find.** One list and one full-text search across both tools, grouped by project, in the terminal or a local web UI.
+- **Resume.** Runs (or prints) the exact `cd … && claude --resume …` / `codex resume …` command for any session.
+- **Restore.** Puts a deleted session back at its original path, so the tool can resume it again.
 
 ## How it works
 
