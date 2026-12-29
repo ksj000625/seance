@@ -1,6 +1,8 @@
 # seance
 
-**A safety net for your AI coding sessions on macOS.** seance quietly backs up your [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and [Codex CLI](https://github.com/openai/codex) session, lets you search all of them in one place, and **brings back a deleted session so you can resume it exactly where you left off.**
+English · [한국어](README.ko.md)
+
+**A safety net for your AI coding sessions on macOS.** seance quietly backs up your [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and [Codex CLI](https://github.com/openai/codex) sessions, lets you search all of them in one place, and **brings back a deleted session so you can resume it exactly where you left off.**
 
 ## Why
 
@@ -41,8 +43,8 @@ flowchart LR
   S -->|"copy new bytes"| B
   B -->|"index changes"| I
 
-  I --> Q
-  B -->|"transcripts"| Q["seance list / search / show<br/>seance ui"]
+  I --> Q["seance list / search / show<br/>seance ui"]
+  B -->|"transcripts"| Q
   B -->|"seance restore"| C
   B -->|"seance restore"| X
 ```
