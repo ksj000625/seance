@@ -133,6 +133,12 @@ func TestServeMCP_ToolsList(t *testing.T) {
 			if req := schema["required"].([]any); len(req) != 1 || req[0] != "key" {
 				t.Errorf("read_session required = %v", req)
 			}
+			props := schema["properties"].(map[string]any)
+			for name, typ := range map[string]string{"query": "string", "match": "integer"} {
+				if p, _ := props[name].(map[string]any); p["type"] != typ {
+					t.Errorf("read_session %s = %v, want type %s", name, props[name], typ)
+				}
+			}
 		}
 	}
 	if strings.Join(names, ",") != "search_sessions,list_sessions,read_session" {
@@ -351,5 +357,108 @@ func TestReadSession_AmbiguousKey(t *testing.T) {
 	text, isErr := toolCall(t, c, "read_session", `{"key":"33333333"}`)
 	if !isErr || !strings.Contains(text, "ambiguous key, candidates:") || !strings.Contains(text, a) || !strings.Contains(text, b) {
 		t.Errorf("ambiguous = %q, %v", text, isErr)
+	}
+}
+
+func TestFindMatches(t *testing.T) {
+	for _, tc := range []struct {
+		text, q string
+		want    []int
+	}{
+		{"aaaa", "aa", []int{0, 2}},
+		{"Foo foo FOO", "foo", []int{0, 4, 8}},
+		{"İİ ab", "AB", []int{3}},
+		{"abc", "zz", nil},
+	} {
+		got := findMatches([]rune(tc.text), tc.q)
+		if len(got) != len(tc.want) {
+			t.Errorf("findMatches(%q, %q) = %v, want %v", tc.text, tc.q, got, tc.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Errorf("findMatches(%q, %q) = %v, want %v", tc.text, tc.q, got, tc.want)
+			}
+		}
+	}
+}
+
+// querySession syncs one session and returns its full transcript.
+func querySession(t *testing.T, text string) (c source.Config, full string) {
+	t.Helper()
+	c = homeConfig(t)
+	writeClaudeSession(t, c, cliUUID, text)
+	if code, _, stderr := capture(t, func() int { return runSync(nil) }); code != 0 {
+		t.Fatalf("sync = %d: %s", code, stderr)
+	}
+	full, isErr := toolCall(t, c, "read_session", `{"key":"`+cliUUID+`"}`)
+	if isErr {
+		t.Fatalf("full = %q", full)
+	}
+	return c, full
+}
+
+func runePos(full, sub string) int {
+	return utf8.RuneCountInString(full[:strings.Index(full, sub)])
+}
+
+func TestReadSession_QueryMatches(t *testing.T) {
+	c, full := querySession(t, "alpha "+strings.Repeat("x", 100)+" needle one "+strings.Repeat("y", 100)+" NEEDLE two")
+	total := utf8.RuneCountInString(full)
+	read := func(args string) (string, bool) {
+		return toolCall(t, c, "read_session", `{"key":"`+cliUUID+`",`+args+`}`)
+	}
+	p1 := runePos(full, "needle")
+	text, isErr := read(`"query":"needle","max_chars":40`)
+	first, _, _ := strings.Cut(text, "\n")
+	wantFirst := `-- match 1 of 2 for "needle" at character ` + itoa(p1) + `; characters ` + itoa(p1-10) + `-` + itoa(p1+30) + ` of ` + itoa(total) + `; next match: read_session match=2 --`
+	if isErr || first != wantFirst || !strings.Contains(text, "needle one") {
+		t.Errorf("match 1 = %q, %v; want first line %q", text, isErr, wantFirst)
+	}
+	if !strings.Contains(text, "\n-- more: call read_session with offset="+itoa(p1+30)+" (") {
+		t.Errorf("match 1 lacks more line: %q", text)
+	}
+	text, isErr = read(`"query":"needle","match":2,"max_chars":40`)
+	first, _, _ = strings.Cut(text, "\n")
+	if isErr || !strings.HasPrefix(first, `-- match 2 of 2 for`) || strings.Contains(first, "next match") ||
+		!strings.Contains(text, "NEEDLE two") || strings.Contains(text, "-- more:") {
+		t.Errorf("match 2 = %q, %v", text, isErr)
+	}
+	if text, isErr = read(`"query":"needle","match":3,"max_chars":40`); !isErr || !strings.Contains(text, `only 2 matches for "needle"`) {
+		t.Errorf("match 3 = %q, %v", text, isErr)
+	}
+	if text, isErr = read(`"query":"alpha","max_chars":200`); isErr || !strings.Contains(text, "characters 0-200 of") {
+		t.Errorf("alpha = %q, %v", text, isErr)
+	}
+	want := `"zzz" does not appear in this session (` + itoa(total) + ` characters)`
+	if text, isErr = read(`"query":"zzz"`); !isErr || !strings.Contains(text, want) {
+		t.Errorf("zzz = %q, %v; want %q", text, isErr, want)
+	}
+}
+
+func TestReadSession_QueryMultibyte(t *testing.T) {
+	c, full := querySession(t, "안녕하세요 İstanbul 회의에서 재시도는 세 번으로 정했다")
+	text, isErr := toolCall(t, c, "read_session", `{"key":"`+cliUUID+`","query":"재시도","max_chars":8}`)
+	if isErr || !utf8.ValidString(text) || !strings.Contains(text, "재시도") ||
+		!strings.Contains(text, "at character "+itoa(runePos(full, "재시도"))+";") {
+		t.Errorf("text = %q, %v", text, isErr)
+	}
+}
+
+func TestReadSession_QueryArgs(t *testing.T) {
+	c, full := querySession(t, "alpha needle beta")
+	read := func(args string) (string, bool) {
+		return toolCall(t, c, "read_session", `{"key":"`+cliUUID+`",`+args+`}`)
+	}
+	if text, isErr := read(`"query":"needle","offset":5`); !isErr || !strings.Contains(text, "pass offset or query, not both") {
+		t.Errorf("offset+query = %q, %v", text, isErr)
+	}
+	if text, isErr := read(`"query":"needle","offset":0,"match":0`); isErr || !strings.Contains(text, "match 1 of") {
+		t.Errorf("defaults = %q, %v", text, isErr)
+	}
+	for _, args := range []string{`"query":"   "`, `"match":2`} {
+		if text, isErr := read(args); isErr || text != full {
+			t.Errorf("%s = %q, %v; want %q", args, text, isErr, full)
+		}
 	}
 }
