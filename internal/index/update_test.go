@@ -658,3 +658,38 @@ func TestUpdate_SymlinkedBackupRoot(t *testing.T) {
 		t.Errorf("after dangling link: %+v", s)
 	}
 }
+
+// deleteFTS finds a file's rows by rowid range; the path condition keeps another file's rows that
+// fall inside that range (rows interleaved by an earlier writer) from being deleted.
+func TestDeleteFTS_KeepsOtherFilesInRange(t *testing.T) {
+	c, db := setup(t)
+	a, b := proj+"/"+uuid1+".jsonl", proj+"/"+uuid2+".jsonl"
+	putBackup(t, c, source.Claude, a, claudeJSONL(uuid1, "alpha text"))
+	putBackup(t, c, source.Claude, b, claudeJSONL(uuid2, "bravo text"))
+	update(t, c, db)
+	pa, pb := "claude/"+a, "claude/"+b
+	if count(t, db, `SELECT COUNT(*) FROM fts WHERE backup_path=?`, pb) == 0 {
+		t.Fatal("fixture: no fts rows for b")
+	}
+	// Widen a's range over every row, b's included.
+	if _, err := db.Exec(`UPDATE files SET fts_lo=(SELECT MIN(rowid) FROM fts), fts_hi=(SELECT MAX(rowid) FROM fts) WHERE backup_path=?`, pa); err != nil {
+		t.Fatal(err)
+	}
+	before := count(t, db, `SELECT COUNT(*) FROM fts WHERE backup_path=?`, pb)
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deleteFTS(tx, pa); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, db, `SELECT COUNT(*) FROM fts WHERE backup_path=?`, pa); n != 0 {
+		t.Errorf("a's rows left: %d", n)
+	}
+	if n := count(t, db, `SELECT COUNT(*) FROM fts WHERE backup_path=?`, pb); n != before {
+		t.Errorf("b's rows: %d, want %d", n, before)
+	}
+}

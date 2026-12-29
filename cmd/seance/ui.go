@@ -57,6 +57,16 @@ func runUI(args []string) int {
 	srv := &http.Server{Handler: web.Handler(db, c, token, host), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if err := serve(ctx, srv, ln); err != nil {
+		fmt.Fprintln(os.Stderr, "ui:", err)
+		return 1
+	}
+	return 0
+}
+
+// serve runs srv on ln until ctx is done, then returns once in-flight requests finish (or after 5s),
+// so the caller can close the DB behind them.
+func serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
 	// Serve blocks, so the signal wait needs its own goroutine to call Shutdown.
 	done := make(chan struct{})
 	go func() {
@@ -69,9 +79,8 @@ func runUI(args []string) int {
 		srv.Shutdown(sctx)
 	}()
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-		fmt.Fprintln(os.Stderr, "ui:", err)
-		return 1
+		return err
 	}
 	<-done // Serve returns as soon as Shutdown starts; keep the DB open until handlers finish
-	return 0
+	return nil
 }
