@@ -145,6 +145,7 @@ func TestServeMCP_IndexAppearsLater(t *testing.T) {
 	pr, pw := io.Pipe()
 	outR, outW := io.Pipe()
 	done := make(chan error, 1)
+	t.Cleanup(func() { pw.Close() })
 	go func() { done <- serveMCP(c, pr, outW); outW.Close() }()
 	dec := json.NewDecoder(outR)
 	ask := func() (string, bool) {
@@ -319,5 +320,19 @@ func TestMCP_NonPositiveLimitUsesDefault(t *testing.T) {
 		if isErr || !strings.Contains(text, "hi") {
 			t.Errorf("%s %s = %q, %v", tc.tool, tc.args, text, isErr)
 		}
+	}
+}
+
+func TestReadSession_AmbiguousKey(t *testing.T) {
+	c := homeConfig(t)
+	a, b := "33333333-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "33333333-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	writeClaudeSession(t, c, a, "one")
+	writeClaudeSession(t, c, b, "two")
+	if code, _, stderr := capture(t, func() int { return runSync(nil) }); code != 0 {
+		t.Fatalf("sync = %d: %s", code, stderr)
+	}
+	text, isErr := toolCall(t, c, "read_session", `{"key":"33333333"}`)
+	if !isErr || !strings.Contains(text, "ambiguous key, candidates:") || !strings.Contains(text, a) || !strings.Contains(text, b) {
+		t.Errorf("ambiguous = %q, %v", text, isErr)
 	}
 }

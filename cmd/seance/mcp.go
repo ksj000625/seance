@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -61,7 +62,7 @@ var mcpTools = []map[string]any{
 		"description": "Full-text search over the user's past Claude Code and Codex sessions, including sessions the tools have deleted. Use it when the user refers to earlier work ('last time', 'what did we decide', 'that session about X') or when context from a previous session would help. Matches the query as one exact phrase, so search for a short distinctive phrase.",
 		"inputSchema": schema([]string{"query"}, map[string]any{
 			"query": map[string]any{"type": "string"},
-			"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+			"limit": map[string]any{"type": "integer", "maximum": 50, "default": 10},
 		}),
 	},
 	{
@@ -71,7 +72,7 @@ var mcpTools = []map[string]any{
 			"project":      map[string]any{"type": "string", "description": "exact working-directory path"},
 			"harness":      map[string]any{"type": "string", "enum": []string{"claude", "codex"}},
 			"deleted_only": map[string]any{"type": "boolean"},
-			"limit":        map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+			"limit":        map[string]any{"type": "integer", "maximum": 100, "default": 20},
 		}),
 	},
 	{
@@ -79,14 +80,14 @@ var mcpTools = []map[string]any{
 		"description": "Read the transcript of one past session found with search_sessions or list_sessions. Long transcripts come in pages; follow the offset in the last line.",
 		"inputSchema": schema([]string{"key"}, map[string]any{
 			"key":       map[string]any{"type": "string", "description": "session id or a prefix of 8 or more characters"},
-			"offset":    map[string]any{"type": "integer", "minimum": 0, "default": 0},
-			"max_chars": map[string]any{"type": "integer", "minimum": 1, "maximum": 100000, "default": 20000},
+			"offset":    map[string]any{"type": "integer", "default": 0},
+			"max_chars": map[string]any{"type": "integer", "maximum": 100000, "default": 20000},
 		}),
 	},
 }
 
 func mcpVersion() string {
-	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" {
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
 		return bi.Main.Version
 	}
 	return "dev"
@@ -117,9 +118,6 @@ func serveMCP(c source.Config, in io.Reader, out io.Writer) error {
 		reply := mcpReply{JSONRPC: "2.0", ID: req.ID}
 		result, merr := mcpHandle(c, req)
 		reply.Result, reply.Error = result, merr
-		if merr == nil && result == nil {
-			reply.Result = map[string]any{}
-		}
 		if err := enc.Encode(reply); err != nil {
 			return err
 		}
@@ -154,10 +152,11 @@ func mcpHandle(c source.Config, req mcpRequest) (any, *mcpError) {
 			Arguments json.RawMessage `json:"arguments"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
-		if p.Name != "search_sessions" && p.Name != "list_sessions" && p.Name != "read_session" {
-			return nil, &mcpError{-32602, "unknown tool: " + p.Name}
+		res, merr := mcpCallTool(c, p.Name, p.Arguments)
+		if merr != nil {
+			return nil, merr
 		}
-		return mcpCallTool(c, p.Name, p.Arguments), nil
+		return res, nil
 	}
 	return nil, &mcpError{-32601, "method not found: " + req.Method}
 }
@@ -173,7 +172,7 @@ func clampLimit(v *int, def, max int) int {
 	return *v
 }
 
-func mcpCallTool(c source.Config, name string, raw json.RawMessage) mcpToolResult {
+func mcpCallTool(c source.Config, name string, raw json.RawMessage) (mcpToolResult, *mcpError) {
 	bad := func(msg string) mcpToolResult { return toolText("invalid arguments: "+msg, true) }
 	dec := func(v any) error {
 		if len(raw) == 0 || string(raw) == "null" {
@@ -189,10 +188,10 @@ func mcpCallTool(c source.Config, name string, raw json.RawMessage) mcpToolResul
 			Limit *int   `json:"limit"`
 		}
 		if err := dec(&a); err != nil {
-			return bad(err.Error())
+			return bad(err.Error()), nil
 		}
 		if strings.TrimSpace(a.Query) == "" {
-			return bad("query is required")
+			return bad("query is required"), nil
 		}
 		limit := clampLimit(a.Limit, 10, 50)
 		run = func(db *index.DB) mcpToolResult {
@@ -217,10 +216,10 @@ func mcpCallTool(c source.Config, name string, raw json.RawMessage) mcpToolResul
 			Limit       *int   `json:"limit"`
 		}
 		if err := dec(&a); err != nil {
-			return bad(err.Error())
+			return bad(err.Error()), nil
 		}
 		if a.Harness != "" && a.Harness != "claude" && a.Harness != "codex" {
-			return bad(`harness must be "claude" or "codex"`)
+			return bad(`harness must be "claude" or "codex"`), nil
 		}
 		limit := clampLimit(a.Limit, 20, 100)
 		run = func(db *index.DB) mcpToolResult {
@@ -251,27 +250,31 @@ func mcpCallTool(c source.Config, name string, raw json.RawMessage) mcpToolResul
 			MaxChars *int   `json:"max_chars"`
 		}
 		if err := dec(&a); err != nil {
-			return bad(err.Error())
+			return bad(err.Error()), nil
 		}
 		if strings.TrimSpace(a.Key) == "" {
-			return bad("key is required")
+			return bad("key is required"), nil
 		}
 		if a.Offset < 0 {
-			return bad("offset must not be negative")
+			return bad("offset must not be negative"), nil
 		}
 		max := clampLimit(a.MaxChars, 20000, 100000)
 		run = func(db *index.DB) mcpToolResult { return mcpRead(c, db, a.Key, a.Offset, max) }
+	default:
+		return mcpToolResult{}, &mcpError{-32602, "unknown tool: " + name}
 	}
 	p := filepath.Join(c.DataDir, "state.db")
-	if _, err := os.Stat(p); err != nil {
-		return toolText(`no index yet; ask the user to run "seance sync"`, true)
+	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+		return toolText(`no index yet; ask the user to run "seance sync"`, true), nil
+	} else if err != nil {
+		return toolText("cannot open the index: "+err.Error(), true), nil
 	}
 	db, err := index.OpenReadOnly(p)
 	if err != nil {
-		return toolText("cannot open the index: "+err.Error(), true)
+		return toolText("cannot open the index: "+err.Error(), true), nil
 	}
 	defer db.Close()
-	return run(db)
+	return run(db), nil
 }
 
 func mcpRead(c source.Config, db *index.DB, key string, offset, max int) mcpToolResult {
