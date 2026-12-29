@@ -28,10 +28,11 @@ Behavior with `query`:
 - Matches are found in the rendered transcript (the same text `index.WriteTranscript` writes and paging cuts), counted in runes, case-insensitive rune by rune so offsets stay aligned with the paged text.
 - The page starts `max_chars/4` runes before the match (clamped at 0) and is `max_chars` long, like any page, so the match sits in the first quarter with some context before it.
 - The page's first line is `-- match <k> of <n> for "<query>" at character <pos>; characters <start>-<end> of <total>; next match: read_session match=<k+1> --` (the `next match` part only when `k < n`). The last line is the usual `-- more: call read_session with offset=<end> … --` when the page does not reach the end.
-- `query` together with `offset` is an `isError` result: "pass offset or query, not both".
+- `query` together with an `offset` above 0 is an `isError` result: "pass offset or query, not both". `offset: 0` counts as absent, because clients often send every default (my call).
 - No match: `isError` result `"<query>" does not appear in this session (<total> characters)`.
 - `match` beyond the count: `isError` result `only <n> matches for "<query>"`.
-- An empty `query` is treated as absent.
+- An empty or whitespace-only `query` is treated as absent.
+- Occurrences do not overlap: after a match, the search resumes after its last rune (my call; "aa" occurs twice in "aaaa").
 
 Tool descriptions gain a sentence each:
 
