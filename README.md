@@ -20,32 +20,25 @@ Once the file is gone, `claude --resume` and `codex resume` can no longer find i
 - **Resume.** Runs (or prints) the exact `cd … && claude --resume …` / `codex resume …` command for any session.
 - **Restore.** Puts a deleted session back at its original path, so the tool can resume it again.
 
+## Install
+
+Requires macOS and Go 1.27.3 or later. There are no prebuilt releases yet, so you build it from source:
+
+```sh
+git clone https://github.com/ksj000625/seance.git
+cd seance
+./scripts/build.sh      # builds dist/seance-darwin-arm64 and dist/seance-darwin-amd64
+./dist/install.sh       # copies the binary for this Mac to ~/.local/bin/seance and runs `seance install`
+seance doctor           # every line should show ✓
+```
+
+`seance install` writes `config.json`, registers the launchd job `local.seance.sync`, and runs the first sync. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add.
+
+**Gatekeeper.** A binary someone sends you, for example through a browser download, carries a quarantine flag. `install.sh` removes it from the copy it installs. If macOS still refuses to open it because the developer cannot be verified, open System Settings → Privacy & Security, click **Open Anyway**, or run `xattr -d com.apple.quarantine ~/.local/bin/seance`.
+
 ## How it works
 
-```mermaid
-flowchart LR
-  subgraph tools["Your agent tools (seance only reads; restore writes to empty paths)"]
-    C["~/.claude/projects"]
-    X["~/.codex/sessions<br/>~/.codex/archived_sessions"]
-  end
-
-  L(["launchd<br/>every 5 min"]) --> S["seance sync"]
-  C --> S
-  X --> S
-
-  subgraph data["~/Library/Application Support/seance"]
-    B[("backups/<br/>byte-for-byte copies")]
-    I[("state.db<br/>search index")]
-  end
-
-  S -->|"copy new bytes"| B
-  B -->|"index changes"| I
-
-  I --> Q["seance list / search / show<br/>seance ui"]
-  B -->|"transcripts"| Q
-  B -->|"seance restore"| C
-  B -->|"seance restore"| X
-```
+![seance sync copies session files into backups/, indexes them into state.db, and seance restore writes a backup back into an empty original path](docs/images/how-it-works.svg)
 
 1. **Sync.** A launchd job runs `seance sync` every 5 minutes and at login. It scans the session folders, appends only the new bytes of growing files, and keeps a full copy of anything that changed in another way. A run with nothing new takes a fraction of a second.
 2. **Index.** Changed backups are parsed into a SQLite full-text index. The index is disposable: `seance reindex` rebuilds it from the backups.
@@ -55,22 +48,7 @@ There is no background daemon. Each sync starts, does its work, and exits.
 
 ### The life of a deleted session
 
-```mermaid
-sequenceDiagram
-  participant T as Claude Code / Codex
-  participant F as Session file
-  participant S as seance
-  participant U as You
-
-  T->>F: writes the conversation
-  S->>F: sync (every 5 min) copies it to backups/
-  T--xF: 30-day cleanup or codex delete removes it
-  S->>S: next sync marks the session ⚠deleted, keeps the backup
-  U->>S: seance restore
-  S->>F: writes the file back into its empty original path
-  U->>T: claude --resume / codex resume
-  T->>F: continues the same session
-```
+![A session is used, deleted, restored by seance, then resumed](docs/images/session-lifecycle.svg)
 
 ## Safety guarantees
 
@@ -83,19 +61,9 @@ seance is built so that a bug costs you a missed backup, never lost data.
 - **Idle backups are compressed, not dropped.** Backups untouched for 7 days are stored as `.gz`, and seance checks that the `.gz` decompresses to exactly the original before removing the raw copy.
 - **The web UI is local only.** It listens on `127.0.0.1` with a random port and a random token made for each run.
 
-## Quick start
+## Usage
 
-Requires macOS and Go (to build from source).
-
-```sh
-./scripts/build.sh      # builds dist/seance-darwin-arm64, dist/seance-darwin-amd64, and copies install.sh
-./dist/install.sh       # copies the binary for this Mac to ~/.local/bin/seance and runs `seance install`
-seance doctor           # every line should show ✓
-```
-
-`seance install` writes `config.json`, registers the launchd job `local.seance.sync`, and runs the first sync. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add.
-
-That's it: backups now run on their own. A typical session looks like this (ids and paths are examples):
+Once installed, backups run on their own. A typical session looks like this (ids and paths are examples):
 
 ```console
 $ seance list --deleted
@@ -114,8 +82,6 @@ cd '/Users/me/app' && claude --resume 3f9a1c2e-5b7d-4e21-9c0a-8d6f1e2b4a90
 `search` matches the query as one exact phrase and shows a short excerpt with the match in brackets.
 
 Prefer a browser? `seance ui` opens a local page with the project tree, search, transcripts, a copy-resume-command button, and a Restore button on deleted sessions.
-
-**Gatekeeper.** If you got a prebuilt binary through a browser, it carries a quarantine flag. `install.sh` removes it from the copy it installs. If macOS still refuses to open it because the developer cannot be verified, open System Settings → Privacy & Security, click **Open Anyway**, or run `xattr -d com.apple.quarantine ~/.local/bin/seance`.
 
 ## Commands
 

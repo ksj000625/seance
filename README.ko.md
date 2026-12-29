@@ -20,32 +20,25 @@ seance는 macOS용 CLI로, [Claude Code](https://docs.anthropic.com/en/docs/clau
 - **이어 가기.** 어떤 세션이든 정확한 `cd … && claude --resume …` / `codex resume …` 명령을 실행하거나 출력합니다.
 - **복원.** 삭제된 세션을 원래 경로에 되돌려 놓아, 도구가 다시 이어 갈 수 있게 합니다.
 
+## 설치
+
+macOS에서만 동작하며, Go 1.27.3 이상이 필요합니다. 아직 미리 빌드된 릴리스가 없어서 소스를 받아 직접 빌드합니다.
+
+```sh
+git clone https://github.com/ksj000625/seance.git
+cd seance
+./scripts/build.sh      # dist/seance-darwin-arm64, dist/seance-darwin-amd64 빌드
+./dist/install.sh       # 이 Mac에 맞는 바이너리를 ~/.local/bin/seance로 복사하고 `seance install` 실행
+seance doctor           # 모든 줄에 ✓가 떠야 정상
+```
+
+`seance install`은 `config.json`을 쓰고, launchd 작업 `local.seance.sync`를 등록하고, 첫 sync를 실행합니다. `~/.local/bin`이 `PATH`에 없으면 설치 스크립트가 추가할 줄을 알려 줍니다.
+
+**Gatekeeper.** 다른 사람이 빌드한 바이너리를 브라우저 등으로 내려받으면 격리(quarantine) 표시가 붙습니다. `install.sh`는 설치하는 사본에서 이 표시를 지웁니다. 그래도 macOS가 개발자를 확인할 수 없다며 열지 않으면, 시스템 설정 → 개인정보 보호 및 보안에서 **그래도 열기**를 누르거나 `xattr -d com.apple.quarantine ~/.local/bin/seance`를 실행하세요.
+
 ## 동작 방식
 
-```mermaid
-flowchart LR
-  subgraph tools["에이전트 도구 폴더 (seance는 읽기만 함, 복원만 빈 경로에 씀)"]
-    C["~/.claude/projects"]
-    X["~/.codex/sessions<br/>~/.codex/archived_sessions"]
-  end
-
-  L(["launchd<br/>5분마다"]) --> S["seance sync"]
-  C --> S
-  X --> S
-
-  subgraph data["~/Library/Application Support/seance"]
-    B[("backups/<br/>바이트 그대로 사본")]
-    I[("state.db<br/>검색 인덱스")]
-  end
-
-  S -->|"새 바이트 복사"| B
-  B -->|"바뀐 것만 인덱싱"| I
-
-  I --> Q["seance list / search / show<br/>seance ui"]
-  B -->|"대화 내용"| Q
-  B -->|"seance restore"| C
-  B -->|"seance restore"| X
-```
+![seance sync가 세션 파일을 backups/로 복사하고 state.db로 인덱싱하며, seance restore가 백업을 비어 있는 원래 경로에 되돌리는 흐름](docs/images/how-it-works.ko.svg)
 
 1. **동기화(sync).** launchd 작업이 5분마다, 그리고 로그인할 때 `seance sync`를 실행합니다. 세션 폴더를 훑어서, 길어지기만 한 파일은 새로 붙은 바이트만 덧붙이고, 다른 식으로 바뀐 파일은 통째로 새로 복사합니다. 바뀐 것이 없으면 1초도 걸리지 않습니다.
 2. **인덱싱.** 바뀐 백업만 파싱해 SQLite 전문 검색 인덱스에 넣습니다. 인덱스는 언제든 버려도 됩니다. `seance reindex`가 백업에서 다시 만듭니다.
@@ -55,22 +48,7 @@ flowchart LR
 
 ### 삭제된 세션이 되살아나는 과정
 
-```mermaid
-sequenceDiagram
-  participant T as Claude Code / Codex
-  participant F as 세션 파일
-  participant S as seance
-  participant U as 사용자
-
-  T->>F: 대화를 기록
-  S->>F: sync(5분마다)가 backups/로 복사
-  T--xF: 30일 자동 정리 또는 codex delete로 삭제
-  S->>S: 다음 sync가 세션에 ⚠deleted 표시, 백업은 유지
-  U->>S: seance restore
-  S->>F: 비어 있는 원래 경로에 파일을 다시 씀
-  U->>T: claude --resume / codex resume
-  T->>F: 같은 세션을 이어 감
-```
+![세션이 사용되다가 삭제되고, seance로 복원된 뒤 다시 이어지는 과정](docs/images/session-lifecycle.ko.svg)
 
 ## 안전 보장
 
@@ -83,19 +61,9 @@ seance는 버그가 나더라도 백업 한 번을 놓치는 데서 그치고, �
 - **한동안 바뀌지 않은 백업은 지우지 않고 압축합니다.** 7일 동안 바뀌지 않은 백업은 `.gz`로 저장합니다. `.gz`가 원본과 똑같이 풀리는지 확인한 다음에야 압축 전 사본을 지웁니다.
 - **웹 UI는 이 컴퓨터에서만 열립니다.** `127.0.0.1`에서 임의의 포트로 열리고, 실행할 때마다 새로 만드는 임의 토큰이 있어야 접속됩니다.
 
-## 빠른 시작
+## 사용법
 
-macOS에서만 동작하며, 소스에서 빌드하려면 Go가 필요합니다.
-
-```sh
-./scripts/build.sh      # dist/seance-darwin-arm64, dist/seance-darwin-amd64를 빌드하고 install.sh를 복사
-./dist/install.sh       # 이 Mac에 맞는 바이너리를 ~/.local/bin/seance로 복사하고 `seance install` 실행
-seance doctor           # 모든 줄에 ✓가 떠야 정상
-```
-
-`seance install`은 `config.json`을 쓰고, launchd 작업 `local.seance.sync`를 등록하고, 첫 sync를 실행합니다. `~/.local/bin`이 `PATH`에 없으면 설치 스크립트가 추가할 줄을 알려 줍니다.
-
-이제 백업은 알아서 돌아갑니다. 실제로 쓰면 이런 모습입니다(id와 경로는 예시이고, 출력은 프로그램이 내는 그대로 영어입니다).
+설치가 끝나면 백업은 알아서 돌아갑니다. 실제로 쓰면 이런 모습입니다(id와 경로는 예시이고, 출력은 프로그램이 내는 그대로 영어입니다).
 
 ```console
 $ seance list --deleted
@@ -114,8 +82,6 @@ cd '/Users/me/app' && claude --resume 3f9a1c2e-5b7d-4e21-9c0a-8d6f1e2b4a90
 `search`는 검색어를 한 구절 그대로 찾고, 찾은 부분을 대괄호로 감싼 짧은 발췌를 보여 줍니다.
 
 브라우저가 편하다면 `seance ui`를 실행하세요. 프로젝트 트리, 검색, 대화 내용, resume 명령 복사 버튼, 그리고 삭제된 세션에는 Restore 버튼이 있는 로컬 페이지가 열립니다.
-
-**Gatekeeper.** 미리 빌드된 바이너리를 브라우저로 내려받았다면 격리(quarantine) 표시가 붙어 있습니다. `install.sh`는 설치하는 사본에서 이 표시를 지웁니다. 그래도 macOS가 개발자를 확인할 수 없다며 열지 않으면, 시스템 설정 → 개인정보 보호 및 보안에서 **그래도 열기**를 누르거나 `xattr -d com.apple.quarantine ~/.local/bin/seance`를 실행하세요.
 
 ## 명령
 
