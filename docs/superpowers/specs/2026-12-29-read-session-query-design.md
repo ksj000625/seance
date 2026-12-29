@@ -30,7 +30,7 @@ Behavior with `query`:
 - The page's first line is `-- match <k> of <n> for "<query>" at character <pos>; characters <start>-<end> of <total>; next match: read_session query=<%q query> match=<k+1> --` (the `next match` part only when `k < n`). The last line is the usual `-- more: call read_session with offset=<end> … --` when the page does not reach the end.
 - `query` together with an `offset` above 0 is an `isError` result: "pass offset or query, not both". `offset: 0` counts as absent, because clients often send every default (my call).
 - No match: `isError` result `"<query>" does not appear in this session (<total> characters)`.
-- No match in the session but a match in one of its subagent sessions (`search_sessions` credits subagent hits to the parent): `isError` result `"<query>" does not appear in this session but appears in its subagent session <id>; read it with read_session key=<id> query=<query>` (with several, `subagent sessions <id1>, <id2>; read one with …`).
+- No match in the session but a match in one of its subagent sessions (`search_sessions` credits subagent hits to the parent): `isError` result `"<query>" does not appear in this session but appears in its subagent session <id>; read it with read_session key=<id> query=<%q query>` (with several, `subagent sessions <id1>, <id2>; read one with …`).
 - `match` beyond the count: `isError` result `only <n> matches for "<query>"`.
 - An empty or whitespace-only `query` is treated as absent.
 - Occurrences do not overlap: after a match, the search resumes after its last rune (my call; "aa" occurs twice in "aaaa").
