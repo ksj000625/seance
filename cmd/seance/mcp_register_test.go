@@ -79,7 +79,8 @@ func TestSetupMCP_Declined(t *testing.T) {
 		calls := fakeCLIs(t, both, nil, true)
 		var out bytes.Buffer
 		setupMCP(&out, strings.NewReader(in), "/opt/s", false)
-		if len(*calls) != 0 || !strings.Contains(out.String(), "skipped") {
+		if len(*calls) != 0 || !strings.Contains(out.String(), "skipped") ||
+			(in == "" && !strings.Contains(out.String(), "[Y/n] \nMCP registration skipped")) {
 			t.Errorf("input %q: calls %q, output %q", in, *calls, out.String())
 		}
 	}
@@ -160,13 +161,17 @@ func TestTeardownMCP(t *testing.T) {
 	fakeCLIs(t, both, map[string]bool{"claude remove": true}, true)
 	out.Reset()
 	teardownMCP(&out)
-	if strings.Contains(out.String(), "Claude Code") || !strings.Contains(out.String(), "Codex") {
+	if strings.Contains(out.String(), "removed seance from Claude Code") ||
+		!strings.Contains(out.String(), "seance not removed from Claude Code (not registered, or: exit status 1: boom)") ||
+		!strings.Contains(out.String(), "removed seance from Codex") {
 		t.Errorf("output:\n%s", out.String())
 	}
 }
 
+// This relies on flag parsing running before any side effect (config save,
+// launchctl). If parsing moves later, default `go test` would run the real launchctl.
 func TestRunInstall_BadFlag(t *testing.T) {
-	if got := runInstall([]string{"--bogus"}); got != 2 {
+	if got, _, _ := capture(t, func() int { return runInstall([]string{"--bogus"}) }); got != 2 {
 		t.Errorf("runInstall(--bogus) = %d, want 2", got)
 	}
 }

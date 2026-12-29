@@ -95,6 +95,9 @@ func setupMCP(w io.Writer, in io.Reader, exe string, noMCP bool) {
 	fmt.Fprintf(w, "Let %s search your past sessions through MCP? [Y/n] ", strings.Join(labels, " and "))
 	line, _ := bufio.NewReader(in).ReadString('\n') // empty line means EOF with no input, which counts as no
 	if ans := strings.ToLower(strings.TrimSpace(line)); line == "" || (ans != "" && ans != "y" && ans != "yes") {
+		if line == "" {
+			fmt.Fprintln(w) // EOF left the cursor after the prompt
+		}
 		fmt.Fprintln(w, "MCP registration skipped")
 		return
 	}
@@ -113,7 +116,9 @@ func teardownMCP(w io.Writer) {
 		if _, err := lookPath(c.Bin); err != nil {
 			continue
 		}
-		if _, err := runCLI(c.Bin, c.Remove("")...); err == nil {
+		if out, err := runCLI(c.Bin, c.Remove("")...); err != nil {
+			fmt.Fprintf(w, "seance not removed from %s (not registered, or: %v: %s)\n", c.Label, err, strings.TrimSpace(out))
+		} else {
 			fmt.Fprintf(w, "removed seance from %s\n", c.Label)
 		}
 	}
