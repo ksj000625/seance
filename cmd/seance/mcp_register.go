@@ -46,7 +46,8 @@ var (
 	}
 )
 
-func resolvedExe() (string, error) {
+// resolvedExe is a variable so tests can simulate a failure.
+var resolvedExe = func() (string, error) {
 	exe, err := os.Executable()
 	if err == nil {
 		exe, err = filepath.EvalSymlinks(exe)

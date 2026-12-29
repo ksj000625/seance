@@ -32,7 +32,7 @@ cd seance
 seance doctor           # every line should show ✓
 ```
 
-`seance install` writes `config.json`, registers the launchd job `local.seance.sync`, and runs the first sync. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add. It also asks whether Claude Code and Codex may search your past sessions through MCP; `--no-mcp` skips the question.
+`seance install` writes `config.json`, registers the launchd job `local.seance.sync`, and runs the first sync. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add. It also asks whether Claude Code and Codex may search your past sessions through MCP; `--no-mcp` skips the question (`./dist/install.sh --no-mcp` works too).
 
 **Gatekeeper.** A binary someone sends you, for example through a browser download, carries a quarantine flag. `install.sh` removes it from the copy it installs. If macOS still refuses to open it because the developer cannot be verified, open System Settings → Privacy & Security, click **Open Anyway**, or run `xattr -d com.apple.quarantine ~/.local/bin/seance`.
 
@@ -85,7 +85,7 @@ Prefer a browser? `seance ui` opens a local page with the project tree, search, 
 
 ## Use it from Claude Code and Codex
 
-`seance install` registers `seance mcp` as an MCP server in both tools. It offers three read-only tools: `search_sessions`, `list_sessions`, and `read_session`. When you refer to earlier work, the agent calls them on its own. For example:
+`seance install` registers `seance mcp` as an MCP server in Claude Code and Codex. The server offers three read-only tools: `search_sessions`, `list_sessions`, and `read_session`. When you refer to earlier work, the agent calls them on its own. For example:
 
 > What did we decide about retries in the payment session last week?
 
@@ -94,15 +94,15 @@ Prefer a browser? `seance ui` opens a local page with the project tree, search, 
 ## Commands
 
 ```
-seance install [--no-mcp]  fix source paths → config.json, install and load the LaunchAgent, first sync
-seance uninstall          remove the LaunchAgent (backups are kept)
+seance install [--no-mcp] fix source paths → config.json, install and load the LaunchAgent, first sync
+seance uninstall          remove the LaunchAgent and the MCP registration (backups are kept)
 seance sync               scan → back up → index (what launchd runs)
 seance list [--project <path>] [--deleted] [--harness claude|codex] [--subagents]
 seance search <query>
 seance show <key>         print the transcript (user/assistant text, chronological)
 seance resume <key>       continue the session (runs the tool, or prints the command if it cannot)
 seance restore <key>      restore a deleted session to its original path (never overwrites)
-seance mcp                 MCP server on stdio (started by Claude Code or Codex)
+seance mcp                MCP server on stdio (started by Claude Code or Codex)
 seance ui                 local web UI on 127.0.0.1 with a random port and token; Ctrl-C to quit
 seance reindex            rebuild the search index from backups
 seance doctor             paths, permissions, launchd status, last sync, backup size, MCP registration, codex drift (Codex keeping a conversation outside its session files)
@@ -126,7 +126,7 @@ last_sync.json, logs/sync.log     last sync report and log
 ## Uninstall
 
 ```sh
-seance uninstall                                     # stops the launchd job; backups stay
+seance uninstall                                     # stops the launchd job and removes the MCP registration; backups stay
 rm ~/.local/bin/seance
 rm -rf ~/Library/Application\ Support/seance          # only if you also want to delete every backup
 ```

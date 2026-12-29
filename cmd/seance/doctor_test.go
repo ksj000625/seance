@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,10 +46,6 @@ func doctorSetup(t *testing.T) source.Config {
 	}
 	db.Close()
 	setLaunchd(t, "", nil)
-	// Default tests must never run a real claude or codex.
-	oldLook := lookPath
-	lookPath = func(string) (string, error) { return "", errors.New("not found") }
-	t.Cleanup(func() { lookPath = oldLook })
 	return c
 }
 
@@ -607,7 +604,12 @@ func TestDoctor_MCPChecks(t *testing.T) {
 				}
 				return "", errors.New("not found")
 			}
-			runCLI = func(string, ...string) (string, error) { return tc.out, tc.err }
+			runCLI = func(_ string, args ...string) (string, error) {
+				if !slices.Equal(args, []string{"mcp", "get", "seance"}) {
+					t.Errorf("args = %q", args)
+				}
+				return tc.out, tc.err
+			}
 			cs := mcpChecks()
 			if len(cs) != 2 {
 				t.Fatalf("got %d checks, want 2", len(cs))
@@ -625,4 +627,29 @@ func TestDoctor_MCPChecks(t *testing.T) {
 	cs := doctorChecks(doctorSetup(t), doctorNow)
 	findCheck(t, cs, "mcp: claude")
 	findCheck(t, cs, "mcp: codex")
+}
+
+func TestDoctor_MCPChecksExactPathAndUnknownExe(t *testing.T) {
+	exe, err := resolvedExe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldLook, oldRun := lookPath, runCLI
+	t.Cleanup(func() { lookPath, runCLI = oldLook, oldRun })
+	lookPath = func(n string) (string, error) { return "/bin/" + n, nil }
+	runCLI = func(string, ...string) (string, error) { return "Command: " + exe + "-dev\n", nil }
+	if d := mcpChecks()[0].Detail; !strings.HasPrefix(d, "registered with another command") {
+		t.Errorf("prefix-sharing path: %q", d)
+	}
+}
+
+func TestDoctor_MCPChecksUnknownExe(t *testing.T) {
+	oldLook, oldRun, oldExe := lookPath, runCLI, resolvedExe
+	t.Cleanup(func() { lookPath, runCLI, resolvedExe = oldLook, oldRun, oldExe })
+	lookPath = func(n string) (string, error) { return "/bin/" + n, nil }
+	runCLI = func(string, ...string) (string, error) { return "Command: /anywhere/seance\n", nil }
+	resolvedExe = func() (string, error) { return "", errors.New("boom") }
+	if d := mcpChecks()[0].Detail; d != "registered (current binary unknown)" {
+		t.Errorf("detail = %q", d)
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -260,7 +261,7 @@ func doctorChecks(c source.Config, now time.Time) []check {
 // mcpChecks reports, per client CLI, whether seance is registered as an MCP server.
 // Never failing: a missing or unregistered client is a choice, not a fault.
 func mcpChecks() []check {
-	exe, _ := resolvedExe() // on error exe is empty and any registration reads as ours
+	exe, exeErr := resolvedExe()
 	var cs []check
 	for _, c := range mcpClients {
 		ch := check{"mcp: " + c.Bin, true, ""}
@@ -268,7 +269,9 @@ func mcpChecks() []check {
 			ch.Detail = "not installed"
 		} else if out, err := runCLI(c.Bin, c.Get(exe)...); err != nil || strings.Contains(out, "No MCP server named") {
 			ch.Detail = "not registered; run seance install"
-		} else if strings.Contains(out, exe) {
+		} else if exeErr != nil {
+			ch.Detail = "registered (current binary unknown)"
+		} else if slices.Contains(strings.Fields(out), exe) {
 			ch.Detail = "registered"
 		} else {
 			ch.Detail = "registered with another command; run seance install"
