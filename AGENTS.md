@@ -11,7 +11,7 @@ seance is a macOS Go CLI that backs up Claude Code and Codex CLI sessions byte f
 
 ## Non-negotiables
 
-- Never overwrite, truncate, or delete existing backup bytes. Never modify files under `~/.claude` or `~/.codex` (restore into an empty slot is the only exception).
+- Never overwrite, truncate, or delete existing backup bytes. Never modify files under `~/.claude` or `~/.codex` (restore into an empty slot is the only exception). `seance install` may register, and `seance uninstall` may unregister, the seance MCP server by running `claude mcp add|remove` and `codex mcp add|remove`. Install asks first. seance never opens or writes those tools' config files itself.
 - `backup` never imports `parse` or `index` (`arch_test.go` enforces this).
 - No new third-party dependencies beyond `modernc.org/sqlite`.
 - Never commit real session data. Default tests use `t.TempDir()` and synthetic fixtures; reading real data is allowed only in the plan's flag-gated corpus tests and manual verification steps.

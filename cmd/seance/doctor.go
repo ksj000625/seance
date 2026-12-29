@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/ksj000625/seance/internal/index"
@@ -245,7 +247,7 @@ func doctorChecks(c source.Config, now time.Time) []check {
 		size.Detail += "; partial: " + partial.Error()
 	}
 
-	return []check{
+	return append([]check{
 		cfg,
 		rootCheck(c, source.Claude, "claude root", c.ClaudeRoot, def.ClaudeRoot),
 		rootCheck(c, source.Codex, "codex root", c.CodexRoot, def.CodexRoot),
@@ -253,7 +255,30 @@ func doctorChecks(c source.Config, now time.Time) []check {
 		ld, age, errs, warn, idx, size,
 		codexStateCheck(c),
 		driftCheck(c),
+	}, mcpChecks()...)
+}
+
+// mcpChecks reports, per client CLI, whether seance is registered as an MCP server.
+// Never failing: a missing or unregistered client is a choice, not a fault.
+func mcpChecks() []check {
+	exe, exeErr := resolvedExe()
+	var cs []check
+	for _, c := range mcpClients {
+		ch := check{"mcp: " + c.Bin, true, ""}
+		if _, err := lookPath(c.Bin); err != nil {
+			ch.Detail = "not installed"
+		} else if out, err := runCLI(c.Bin, c.Get(exe)...); err != nil || strings.Contains(out, mcpNotRegistered) {
+			ch.Detail = "not registered; run seance install"
+		} else if exeErr != nil {
+			ch.Detail = "registered (current binary unknown)"
+		} else if slices.Contains(strings.Fields(out), exe) {
+			ch.Detail = "registered"
+		} else {
+			ch.Detail = "registered with another command; run seance install"
+		}
+		cs = append(cs, ch)
 	}
+	return cs
 }
 
 // printChecks writes one line per check and returns 1 if any failed, else 0.

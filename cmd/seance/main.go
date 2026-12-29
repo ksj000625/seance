@@ -18,12 +18,13 @@ var commands = map[string]func(args []string) int{
 	"restore":   runRestore,
 	"ui":        runUI,
 	"doctor":    runDoctor,
+	"mcp":       runMCP,
 }
 
 const usage = `usage: seance <command> [args]
 
-  install     resolve source paths, register launchd job, run first sync
-  uninstall   unregister launchd job (backups are kept)
+  install     resolve source paths, register launchd job, run first sync, register the MCP server [--no-mcp]
+  uninstall   unregister launchd job and the MCP server (backups are kept)
   sync        scan → back up → index
   reindex     rebuild the index from backups
   list        list sessions [--project path] [--deleted] [--harness claude|codex] [--subagents]
@@ -33,6 +34,7 @@ const usage = `usage: seance <command> [args]
   restore     restore a deleted session to its original path <key>
   ui          local web UI (127.0.0.1 only, Ctrl-C to stop)
   doctor      health check
+  mcp         MCP server on stdio for Claude Code and Codex
 `
 
 func main() {

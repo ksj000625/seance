@@ -32,7 +32,7 @@ xattr -d com.apple.quarantine "$bin/.seance.tmp" 2>/dev/null || true
 mv -f "$bin/.seance.tmp" "$bin/seance"
 echo "copied $src to $bin/seance"
 
-"$bin/seance" install
+"$bin/seance" install "$@"
 
 case ":$PATH:" in
 *":$bin:"*) ;;

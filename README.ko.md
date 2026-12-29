@@ -32,7 +32,7 @@ cd seance
 seance doctor           # 모든 줄에 ✓가 떠야 정상
 ```
 
-`seance install`은 `config.json`을 쓰고, launchd 작업 `local.seance.sync`를 등록하고, 첫 sync를 실행합니다. `~/.local/bin`이 `PATH`에 없으면 설치 스크립트가 추가할 줄을 알려 줍니다.
+`seance install`은 `config.json`을 쓰고, launchd 작업 `local.seance.sync`를 등록하고, 첫 sync를 실행합니다. `~/.local/bin`이 `PATH`에 없으면 설치 스크립트가 추가할 줄을 알려 줍니다. 설치할 때 Claude Code와 Codex가 MCP로 지난 세션을 검색해도 되는지도 묻습니다. `--no-mcp`를 주면 묻지 않습니다(`./dist/install.sh --no-mcp`도 됩니다).
 
 **Gatekeeper.** 다른 사람이 빌드한 바이너리를 브라우저 등으로 내려받으면 격리(quarantine) 표시가 붙습니다. `install.sh`는 설치하는 사본에서 이 표시를 지웁니다. 그래도 macOS가 개발자를 확인할 수 없다며 열지 않으면, 시스템 설정 → 개인정보 보호 및 보안에서 **그래도 열기**를 누르거나 `xattr -d com.apple.quarantine ~/.local/bin/seance`를 실행하세요.
 
@@ -83,20 +83,29 @@ cd '/Users/me/app' && claude --resume 3f9a1c2e-5b7d-4e21-9c0a-8d6f1e2b4a90
 
 브라우저가 편하다면 `seance ui`를 실행하세요. 프로젝트 트리, 검색, 대화 내용, resume 명령 복사 버튼, 그리고 삭제된 세션에는 Restore 버튼이 있는 로컬 페이지가 열립니다.
 
+## Claude Code·Codex에서 쓰기
+
+`seance install`은 `seance mcp`를 Claude Code와 Codex에 MCP 서버로 등록합니다. 이 서버는 읽기 전용 도구 세 개(`search_sessions`, `list_sessions`, `read_session`)를 제공하며, 이전 작업을 언급하면 에이전트가 알아서 호출합니다. 예를 들면 이렇게 물어보면 됩니다.
+
+> 지난주 결제 세션에서 재시도를 어떻게 하기로 했더라?
+
+도구는 등록 이후에 시작한 세션부터 나타나며, 이미 열려 있는 세션에는 나타나지 않습니다. `seance uninstall`을 실행하면 등록이 지워집니다. 이 도구들은 백업에 있는 모든 프로젝트의 세션을 읽기 때문에, 한 프로젝트에서 일하는 에이전트도 다른 프로젝트에서 오간 내용을 볼 수 있습니다.
+
 ## 명령
 
 ```
-seance install            원본 세션 경로 확정 → config.json, LaunchAgent 설치·로드, 첫 sync
-seance uninstall          LaunchAgent 제거 (백업은 남음)
+seance install [--no-mcp] 원본 세션 경로 확정 → config.json, LaunchAgent 설치·로드, 첫 sync
+seance uninstall          LaunchAgent와 MCP 등록 제거 (백업은 남음)
 seance sync               훑기 → 백업 → 인덱싱 (launchd가 실행하는 것)
 seance list [--project <path>] [--deleted] [--harness claude|codex] [--subagents]
 seance search <query>
 seance show <key>         대화 내용 출력 (user/assistant 텍스트, 시간순)
 seance resume <key>       세션 이어 가기 (도구를 실행하고, 못 하면 명령을 출력)
 seance restore <key>      삭제된 세션을 원래 경로로 복원 (덮어쓰지 않음)
+seance mcp                stdio MCP 서버 (Claude Code·Codex가 시작)
 seance ui                 127.0.0.1의 임의 포트와 토큰으로 로컬 웹 UI 실행; Ctrl-C로 종료
 seance reindex            백업에서 검색 인덱스를 다시 만듦
-seance doctor             경로, 권한, launchd 상태, 마지막 sync, 백업 크기, codex drift(Codex가 대화를 세션 파일 밖에 저장하는지) 점검
+seance doctor             경로, 권한, launchd 상태, 마지막 sync, 백업 크기, MCP 등록, codex drift(Codex가 대화를 세션 파일 밖에 저장하는지) 점검
 ```
 
 `<key>`에는 git 커밋 해시처럼 세션 id의 앞 8자 이상을 쓰면 됩니다. 앞부분이 여러 세션과 겹치면 후보를 보여 줍니다.
@@ -117,7 +126,7 @@ last_sync.json, logs/sync.log     마지막 sync 보고와 로그
 ## 제거
 
 ```sh
-seance uninstall                                     # launchd 작업을 멈춤; 백업은 남음
+seance uninstall                                     # launchd 작업을 멈추고 MCP 등록을 지움; 백업은 남음
 rm ~/.local/bin/seance
 rm -rf ~/Library/Application\ Support/seance          # 모든 백업까지 지우고 싶을 때만
 ```

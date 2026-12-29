@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/xml"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -88,6 +89,11 @@ func writeFileAtomic(path string, data []byte) error {
 }
 
 func runInstall(args []string) int {
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	noMCP := fs.Bool("no-mcp", false, "do not register the MCP server with Claude Code and Codex")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
 	c, err := source.DefaultConfig()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "install:", err)
@@ -97,10 +103,7 @@ func runInstall(args []string) int {
 		fmt.Fprintln(os.Stderr, "install:", err)
 		return 1
 	}
-	exe, err := os.Executable()
-	if err == nil {
-		exe, err = filepath.EvalSymlinks(exe)
-	}
+	exe, err := resolvedExe()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "install: resolve executable:", err)
 		return 1
@@ -141,7 +144,9 @@ func runInstall(args []string) int {
 		return 1
 	}
 	fmt.Println("installed:", path)
-	return runSync(nil)
+	code := runSync(nil)
+	setupMCP(os.Stdout, os.Stdin, exe, *noMCP)
+	return code
 }
 
 func runUninstall(args []string) int {
@@ -161,6 +166,7 @@ func runUninstall(args []string) int {
 		fmt.Fprintln(os.Stderr, "uninstall:", err)
 		return 1
 	}
+	teardownMCP(os.Stdout)
 	c, err := source.DefaultConfig()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "uninstall:", err)
