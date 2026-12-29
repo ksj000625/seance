@@ -42,6 +42,10 @@ func sessionLine(s index.SessionRow) string {
 	if len(id) > 8 {
 		id = id[:8]
 	}
+	return formatSessionLine(id, s)
+}
+
+func formatSessionLine(id string, s index.SessionRow) string {
 	date := ""
 	if t, err := time.Parse(time.RFC3339, s.LastActivity); err == nil {
 		date = t.Local().Format("2006-01-02")

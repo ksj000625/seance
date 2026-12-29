@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -46,21 +47,36 @@ func capture(t *testing.T, fn func() int) (code int, stdout, stderr string) {
 	return code, stdout, stderr
 }
 
+func claudeLine(id, text string) string {
+	b, _ := json.Marshal(text)
+	return `{"type":"user","sessionId":"` + id + `","cwd":"/Users/me/app","timestamp":"2026-01-02T01:00:00Z","message":{"role":"user","content":` + string(b) + `}}` + "\n"
+}
+
+// writeClaudeSession writes a Claude session with one user message under cliProj and returns its path.
+func writeClaudeSession(t *testing.T, c source.Config, id, text string) string {
+	t.Helper()
+	p := filepath.Join(c.ClaudeRoot, cliProj, id+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(claudeLine(id, text)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 // cliSession writes a Claude session with one subagent, syncs it, and returns the config, the source
 // paths, and the subagent's native id (what the CLI takes).
 func cliSession(t *testing.T) (c source.Config, main, sub, subID string) {
 	t.Helper()
 	c = homeConfig(t)
-	line := `{"type":"user","sessionId":"` + cliUUID + `","cwd":"/Users/me/app","timestamp":"2026-01-02T01:00:00Z","message":{"role":"user","content":"hi"}}` + "\n"
-	main = filepath.Join(c.ClaudeRoot, cliProj, cliUUID+".jsonl")
+	main = writeClaudeSession(t, c, cliUUID, "hi")
 	sub = filepath.Join(c.ClaudeRoot, cliProj, cliUUID, "subagents", "agent-a1b2c3d4.jsonl")
-	for _, p := range []string{main, sub} {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(line), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Dir(sub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sub, []byte(claudeLine(cliUUID, "hi")), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	if code, _, stderr := capture(t, func() int { return runSync(nil) }); code != 0 {
 		t.Fatalf("sync = %d: %s", code, stderr)
