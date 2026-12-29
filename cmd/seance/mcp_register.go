@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
+	"unsafe"
 )
 
 // mcpClient describes how to register the seance MCP server with one agent CLI.
@@ -44,11 +46,16 @@ var (
 		out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 		return string(out), err
 	}
-	stdinIsTerminal = func() bool {
-		st, err := os.Stdin.Stat()
-		return err == nil && st.Mode()&os.ModeCharDevice != 0
-	}
+	stdinIsTerminal = func() bool { return isTerminal(os.Stdin) }
 )
+
+// isTerminal reports whether f is a tty. A character-device check is not
+// enough: /dev/null is a character device too.
+func isTerminal(f *os.File) bool {
+	var t syscall.Termios
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), uintptr(syscall.TIOCGETA), uintptr(unsafe.Pointer(&t)))
+	return errno == 0
+}
 
 // resolvedExe is a variable so tests can simulate a failure.
 var resolvedExe = func() (string, error) {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -173,5 +174,16 @@ func TestTeardownMCP(t *testing.T) {
 func TestRunInstall_BadFlag(t *testing.T) {
 	if got, _, _ := capture(t, func() int { return runInstall([]string{"--bogus"}) }); got != 2 {
 		t.Errorf("runInstall(--bogus) = %d, want 2", got)
+	}
+}
+
+func TestIsTerminal_DevNull(t *testing.T) {
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if isTerminal(f) {
+		t.Fatal("/dev/null reported as a terminal")
 	}
 }
