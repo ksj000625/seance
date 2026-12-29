@@ -50,12 +50,12 @@
 
 - [ ] **Step 1: Write the failing tests** in `cmd/seance/mcp_test.go`. Each builds a session with `writeClaudeSession` + `runSync` (as `TestReadSession_PagesMultibyte` does) and computes `total` from the full read.
 
-  - `TestFindMatches`: `findMatches([]rune("aaaa"), "aa")` = `[0 2]`; `findMatches([]rune("Foo foo FOO"), "foo")` = `[0 4 8]`; `findMatches([]rune("İx ix"), "ix")` = `[3]` and `findMatches([]rune("İx ix"), "İX")` = `[0]` (positions in runes of the original); `findMatches([]rune("abc"), "zz")` = empty.
+  - `TestFindMatches`: `findMatches([]rune("aaaa"), "aa")` = `[0 2]`; `findMatches([]rune("Foo foo FOO"), "foo")` = `[0 4 8]`; `findMatches([]rune("İİ ab"), "AB")` = `[3]` (positions in runes of the original, though `İ` lowers to a 1-byte rune); `findMatches([]rune("abc"), "zz")` = empty.
   - `TestReadSession_QueryMatches`: session text `"alpha " + strings.Repeat("x", 100) + " needle one " + strings.Repeat("y", 100) + " NEEDLE two"`, `max_chars` 40.
     - `query:"needle"` → first line starts `-- match 1 of 2 for "needle" at character <p1>; characters <p1-10>-<p1+30> of <total>; next match: read_session match=2 --`, where `p1` is the rune index of `needle` in the full read; the page contains `needle one`; the text ends with the `-- more: … offset=<p1+30> …` line.
     - `query:"needle","match":2` → first line has `match 2 of 2`, no `next match`; the page contains `NEEDLE two`; no `-- more:` line (the page reaches the end).
     - `query:"needle","match":3` → `isError`, text `only 2 matches for "needle"`.
-    - `query:"alpha"` (within the first 10 runes of the message text) → `characters 0-40`.
+    - `query:"alpha","max_chars":200` (the match sits within the first 50 runes, after the `[user] <time>` line) → `characters 0-200`.
     - `query:"zzz"` → `isError`, text `"zzz" does not appear in this session (<total> characters)`.
   - `TestReadSession_QueryMultibyte`: text `"안녕하세요 İstanbul 회의에서 재시도는 세 번으로 정했다"`, `query:"재시도"`, `max_chars` 8 → valid UTF-8, the page contains `재시도`, and `at character <p>` equals the rune index of `재시도` in the full read.
   - `TestReadSession_QueryArgs`: `query:"needle","offset":5` → `isError`, `pass offset or query, not both`; `query:"needle","offset":0,"match":0` → `match 1 of`; `query:"   "` → identical to a read without query (plain first page); `match:2` without query → identical to a read without it.
