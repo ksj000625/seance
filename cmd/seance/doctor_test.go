@@ -45,6 +45,10 @@ func doctorSetup(t *testing.T) source.Config {
 	}
 	db.Close()
 	setLaunchd(t, "", nil)
+	// Default tests must never run a real claude or codex.
+	oldLook := lookPath
+	lookPath = func(string) (string, error) { return "", errors.New("not found") }
+	t.Cleanup(func() { lookPath = oldLook })
 	return c
 }
 
@@ -575,4 +579,50 @@ func TestDoctor_CodexStateUnreadable(t *testing.T) {
 	if ch := findCheck(t, doctorChecks(c, doctorNow), "codex state"); ch.OK || !strings.Contains(ch.Detail, "unreadable") {
 		t.Errorf("got %+v", ch)
 	}
+}
+
+func TestDoctor_MCPChecks(t *testing.T) {
+	exe, err := resolvedExe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, out, want string
+		found           bool
+		err             error
+	}{
+		{"missing", "", "not installed", false, nil},
+		{"get fails", "", "not registered; run seance install", true, errors.New("exit status 1")},
+		{"no server", `No MCP server named "seance" found.`, "not registered", true, nil},
+		{"ours", "seance:\n  Command: " + exe + "\n", "registered", true, nil},
+		{"other", "Command: /elsewhere/seance\n", "registered with another command", true, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			oldLook, oldRun := lookPath, runCLI
+			t.Cleanup(func() { lookPath, runCLI = oldLook, oldRun })
+			lookPath = func(n string) (string, error) {
+				if tc.found {
+					return "/bin/" + n, nil
+				}
+				return "", errors.New("not found")
+			}
+			runCLI = func(string, ...string) (string, error) { return tc.out, tc.err }
+			cs := mcpChecks()
+			if len(cs) != 2 {
+				t.Fatalf("got %d checks, want 2", len(cs))
+			}
+			for _, ch := range cs {
+				if !ch.OK || !strings.HasPrefix(ch.Detail, tc.want) {
+					t.Errorf("%s = %+v, want OK with detail %q", ch.Name, ch, tc.want)
+				}
+				if tc.want == "registered" && ch.Detail != "registered" {
+					t.Errorf("%s detail = %q", ch.Name, ch.Detail)
+				}
+			}
+		})
+	}
+	cs := doctorChecks(doctorSetup(t), doctorNow)
+	findCheck(t, cs, "mcp: claude")
+	findCheck(t, cs, "mcp: codex")
 }
