@@ -54,6 +54,7 @@ docs/1-conventions
 - Body follows the template: what, why, `Closes #N`, how it was verified.
 - Before opening, run `./scripts/check.sh` (the same script CI runs).
 - If the PR starts using an identifier marked `//lint:ignore U1000 skeleton`, delete that directive. staticcheck does not flag stale U1000 directives.
+- `README.md` and its Korean translation `README.ko.md` change together: a PR that edits one updates the other.
 - Merge is **squash only**; the branch is deleted on merge.
 - A PR that touches backup or restore code must include tests for the failure cases it affects (see [data safety](docs/coding-conventions.md#data-safety)).
 
