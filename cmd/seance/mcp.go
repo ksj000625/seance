@@ -162,17 +162,15 @@ func mcpHandle(c source.Config, req mcpRequest) (any, *mcpError) {
 	return nil, &mcpError{-32601, "method not found: " + req.Method}
 }
 
-// clampLimit applies the default and rejects non-positive values; values above max are cut to max.
-func clampLimit(v *int, def, max int) (int, error) {
+// clampLimit applies the default for a missing or non-positive value and cuts values above max to max.
+func clampLimit(v *int, def, max int) int {
 	switch {
-	case v == nil:
-		return def, nil
-	case *v < 1:
-		return 0, errors.New("limit must be at least 1")
+	case v == nil || *v <= 0:
+		return def
 	case *v > max:
-		return max, nil
+		return max
 	}
-	return *v, nil
+	return *v
 }
 
 func mcpCallTool(c source.Config, name string, raw json.RawMessage) mcpToolResult {
@@ -196,10 +194,7 @@ func mcpCallTool(c source.Config, name string, raw json.RawMessage) mcpToolResul
 		if strings.TrimSpace(a.Query) == "" {
 			return bad("query is required")
 		}
-		limit, err := clampLimit(a.Limit, 10, 50)
-		if err != nil {
-			return bad(err.Error())
-		}
+		limit := clampLimit(a.Limit, 10, 50)
 		run = func(db *index.DB) mcpToolResult {
 			hits, err := db.Search(a.Query, limit)
 			if err != nil {
@@ -227,10 +222,7 @@ func mcpCallTool(c source.Config, name string, raw json.RawMessage) mcpToolResul
 		if a.Harness != "" && a.Harness != "claude" && a.Harness != "codex" {
 			return bad(`harness must be "claude" or "codex"`)
 		}
-		limit, err := clampLimit(a.Limit, 20, 100)
-		if err != nil {
-			return bad(err.Error())
-		}
+		limit := clampLimit(a.Limit, 20, 100)
 		run = func(db *index.DB) mcpToolResult {
 			rows, err := db.List(index.ListFilter{Project: a.Project, Harness: a.Harness, DeletedOnly: a.DeletedOnly})
 			if err != nil {
@@ -267,10 +259,7 @@ func mcpCallTool(c source.Config, name string, raw json.RawMessage) mcpToolResul
 		if a.Offset < 0 {
 			return bad("offset must not be negative")
 		}
-		max, err := clampLimit(a.MaxChars, 20000, 100000)
-		if err != nil {
-			return bad("max_chars must be at least 1")
-		}
+		max := clampLimit(a.MaxChars, 20000, 100000)
 		run = func(db *index.DB) mcpToolResult { return mcpRead(c, db, a.Key, a.Offset, max) }
 	}
 	p := filepath.Join(c.DataDir, "state.db")

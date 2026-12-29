@@ -290,3 +290,34 @@ func TestRunMCP_Args(t *testing.T) {
 		t.Errorf("runMCP(x) = %d, want 2", code)
 	}
 }
+
+func TestClampLimit(t *testing.T) {
+	i := func(n int) *int { return &n }
+	for _, c := range []struct {
+		in       *int
+		def, max int
+		want     int
+	}{{nil, 10, 50, 10}, {i(0), 10, 50, 10}, {i(-3), 10, 50, 10}, {i(7), 10, 50, 7}, {i(50), 10, 50, 50}, {i(51), 10, 50, 50}} {
+		if got := clampLimit(c.in, c.def, c.max); got != c.want {
+			t.Errorf("clampLimit(%v, %d, %d) = %d, want %d", c.in, c.def, c.max, got, c.want)
+		}
+	}
+}
+
+func TestMCP_NonPositiveLimitUsesDefault(t *testing.T) {
+	c, _, _, _ := cliSession(t)
+	for _, tc := range []struct{ tool, args string }{
+		{"search_sessions", `{"query":"hi","limit":0}`},
+		{"search_sessions", `{"query":"hi","limit":-1}`},
+		{"list_sessions", `{"limit":0}`},
+		{"list_sessions", `{"limit":-1}`},
+		{"read_session", `{"key":"` + cliUUID + `","max_chars":0}`},
+		{"read_session", `{"key":"` + cliUUID + `","max_chars":-1}`},
+		{"read_session", `{"key":"` + cliUUID + `","max_chars":1000000}`},
+	} {
+		text, isErr := toolCall(t, c, tc.tool, tc.args)
+		if isErr || !strings.Contains(text, "hi") {
+			t.Errorf("%s %s = %q, %v", tc.tool, tc.args, text, isErr)
+		}
+	}
+}
