@@ -32,7 +32,7 @@ cd seance
 seance doctor           # 모든 줄에 ✓가 떠야 정상
 ```
 
-`seance install`은 `config.json`을 쓰고, launchd 작업 `local.seance.sync`를 등록하고, 첫 sync를 실행합니다. `~/.local/bin`이 `PATH`에 없으면 설치 스크립트가 추가할 줄을 알려 줍니다. 설치할 때 Claude Code와 Codex가 MCP로 지난 세션을 검색해도 되는지도 묻습니다. `--no-mcp`를 주면 묻지 않습니다(`./dist/install.sh --no-mcp`도 됩니다).
+`seance install`은 `config.json`을 쓰고, launchd 작업 `local.seance.sync`를 등록하고, 첫 sync를 실행합니다. `~/.local/bin`이 `PATH`에 없으면 설치 스크립트가 추가할 줄을 알려 줍니다. 설치할 때 Claude Code와 Codex가 MCP로 지난 세션을 검색해도 되는지도 묻습니다. `--no-mcp`를 주면 묻지 않습니다(`./dist/install.sh --no-mcp`도 됩니다). 스크립트나 에이전트의 셸처럼 터미널이 아닌 곳에서 실행하면 묻지도 등록하지도 않고, 찾은 도구마다 직접 실행할 명령을 출력합니다.
 
 **Gatekeeper.** 다른 사람이 빌드한 바이너리를 브라우저 등으로 내려받으면 격리(quarantine) 표시가 붙습니다. `install.sh`는 설치하는 사본에서 이 표시를 지웁니다. 그래도 macOS가 개발자를 확인할 수 없다며 열지 않으면, 시스템 설정 → 개인정보 보호 및 보안에서 **그래도 열기**를 누르거나 `xattr -d com.apple.quarantine ~/.local/bin/seance`를 실행하세요.
 
@@ -54,7 +54,7 @@ seance doctor           # 모든 줄에 ✓가 떠야 정상
 
 seance는 버그가 나더라도 백업 한 번을 놓치는 데서 그치고, 데이터를 잃지는 않도록 설계되어 있습니다.
 
-- **seance는 에이전트 도구 폴더를 읽기만 합니다.** `~/.claude`와 `~/.codex` 아래의 어떤 것도 고치거나 지우지 않습니다. 유일하게 쓰는 경우는 `seance restore`이고, 그것도 파일이 없는 경로에만 씁니다.
+- **seance는 에이전트 도구 폴더를 직접 고치지 않습니다.** `~/.claude`와 `~/.codex` 아래의 어떤 것도 고치거나 지우지 않습니다. 예외는 두 가지입니다. `seance restore`는 파일이 없는 경로에만 씁니다. `seance install`은 동의를 받은 뒤 설치된 도구에 한해 `claude mcp add`와 `codex mcp add`를 실행하고(예전 seance 항목은 먼저 지웁니다), `seance uninstall`은 두 도구의 `mcp remove`를 실행합니다. 설정 파일(`~/.claude.json`, `~/.codex/config.toml`)은 각 도구가 직접 고치며, seance가 그 파일을 열지는 않습니다.
 - **복원은 덮어쓰지 않습니다.** 대상 경로에 이미 파일이 있으면 그 파일은 건너뜁니다.
 - **백업을 자르거나 덮어쓰지 않습니다.** 세션 파일이 줄어들거나 다시 쓰이면, 이전 백업은 새 사본 옆에 `*.prev-<time>`으로 남습니다. 이전 버전은 자동으로 지우지 않습니다.
 - **망가진 세션 파일이 있어도 백업은 멈추지 않습니다.** 복사는 바이트 그대로 하고, 파싱은 별도 단계라서 실패해도 검색에만 영향이 갑니다.
@@ -85,7 +85,7 @@ cd '/Users/me/app' && claude --resume 3f9a1c2e-5b7d-4e21-9c0a-8d6f1e2b4a90
 
 ## Claude Code·Codex에서 쓰기
 
-`seance install`은 `seance mcp`를 Claude Code와 Codex에 MCP 서버로 등록합니다. 이 서버는 읽기 전용 도구 세 개(`search_sessions`, `list_sessions`, `read_session`)를 제공하며, 이전 작업을 언급하면 에이전트가 알아서 호출합니다. 예를 들면 이렇게 물어보면 됩니다.
+설치할 때 동의하면 `seance install`이 `seance mcp`를 Claude Code와 Codex에 MCP 서버로 등록합니다. 이 서버는 읽기 전용 도구 세 개(`search_sessions`, `list_sessions`, `read_session`)를 제공하며, 이전 작업을 언급하면 에이전트가 알아서 호출합니다. 예를 들면 이렇게 물어보면 됩니다.
 
 > 지난주 결제 세션에서 재시도를 어떻게 하기로 했더라?
 
