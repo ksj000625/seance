@@ -411,7 +411,7 @@ func TestReadSession_QueryMatches(t *testing.T) {
 	p1 := runePos(full, "needle")
 	text, isErr := read(`"query":"needle","max_chars":40`)
 	first, _, _ := strings.Cut(text, "\n")
-	wantFirst := `-- match 1 of 2 for "needle" at character ` + itoa(p1) + `; characters ` + itoa(p1-10) + `-` + itoa(p1+30) + ` of ` + itoa(total) + `; next match: read_session match=2 --`
+	wantFirst := `-- match 1 of 2 for "needle" at character ` + itoa(p1) + `; characters ` + itoa(p1-10) + `-` + itoa(p1+30) + ` of ` + itoa(total) + `; next match: read_session query="needle" match=2 --`
 	if isErr || first != wantFirst || !strings.Contains(text, "needle one") {
 		t.Errorf("match 1 = %q, %v; want first line %q", text, isErr, wantFirst)
 	}
@@ -460,5 +460,42 @@ func TestReadSession_QueryArgs(t *testing.T) {
 		if text, isErr := read(args); isErr || text != full {
 			t.Errorf("%s = %q, %v; want %q", args, text, isErr, full)
 		}
+	}
+}
+
+func TestReadSession_QuerySubagent(t *testing.T) {
+	c := homeConfig(t)
+	writeClaudeSession(t, c, cliUUID, "parent only")
+	sub := filepath.Join(c.ClaudeRoot, cliProj, cliUUID, "subagents", "agent-a1b2c3d4.jsonl")
+	if err := os.MkdirAll(filepath.Dir(sub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sub, []byte(claudeLine(cliUUID, "the zebra clue")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := capture(t, func() int { return runSync(nil) }); code != 0 {
+		t.Fatalf("sync = %d: %s", code, stderr)
+	}
+	db, err := index.Open(filepath.Join(c.DataDir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kids, err := db.Children("claude:" + cliUUID)
+	db.Close()
+	if err != nil || len(kids) != 1 {
+		t.Fatalf("children = %v, %v", kids, err)
+	}
+	id := kids[0].NativeID
+	text, isErr := toolCall(t, c, "read_session", `{"key":"`+cliUUID+`","query":"zebra"}`)
+	want := `"zebra" does not appear in this session but appears in its subagent session ` + id + `; read it with read_session key=` + id + ` query="zebra"`
+	if !isErr || !strings.Contains(text, want) {
+		t.Errorf("parent = %q, %v; want %q", text, isErr, want)
+	}
+	text, isErr = toolCall(t, c, "read_session", `{"key":"`+id+`","query":"zebra"}`)
+	if isErr || !strings.Contains(text, "match 1 of") {
+		t.Errorf("subagent = %q, %v", text, isErr)
+	}
+	if text, isErr = toolCall(t, c, "read_session", `{"key":"`+cliUUID+`","query":"nowhere"}`); !isErr || strings.Contains(text, "subagent") {
+		t.Errorf("none = %q, %v", text, isErr)
 	}
 }

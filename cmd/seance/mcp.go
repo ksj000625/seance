@@ -344,6 +344,22 @@ func mcpRead(c source.Config, db *index.DB, key string, offset, max int, query s
 	if query != "" {
 		ms := findMatches(rs, query)
 		if len(ms) == 0 {
+			// search_sessions credits subagent hits to the parent, so point the model at the subagent.
+			var ids []string
+			kids, _ := db.Children(s.Key)
+			for _, k := range kids {
+				var kb bytes.Buffer
+				if index.WriteTranscript(c, k, &kb) == nil && len(findMatches([]rune(kb.String()), query)) > 0 {
+					ids = append(ids, k.NativeID)
+				}
+			}
+			switch len(ids) {
+			case 0:
+			case 1:
+				return toolText(fmt.Sprintf("%q does not appear in this session but appears in its subagent session %s; read it with read_session key=%s query=%q", query, ids[0], ids[0], query), true)
+			default:
+				return toolText(fmt.Sprintf("%q does not appear in this session but appears in its subagent sessions %s; read one with read_session key=%s query=%q", query, strings.Join(ids, ", "), ids[0], query), true)
+			}
 			return toolText(fmt.Sprintf("%q does not appear in this session (%d characters)", query, total), true)
 		}
 		if match > len(ms) {
@@ -357,7 +373,7 @@ func mcpRead(c source.Config, db *index.DB, key string, offset, max int, query s
 		end := min(start+max, total)
 		head := fmt.Sprintf("-- match %d of %d for %q at character %d; characters %d-%d of %d", match, len(ms), query, pos, start, end, total)
 		if match < len(ms) {
-			head += fmt.Sprintf("; next match: read_session match=%d", match+1)
+			head += fmt.Sprintf("; next match: read_session query=%q match=%d", query, match+1)
 		}
 		out := head + " --\n" + string(rs[start:end])
 		if end < total {

@@ -18,7 +18,7 @@
 - Offsets and lengths are in runes of the text `index.WriteTranscript` writes, the same units `offset` and `max_chars` use today.
 - Matching: the query as one exact substring, case-insensitive, lowering rune by rune with `unicode.ToLower` so positions stay aligned. Occurrences do not overlap.
 - Page with a query: `start = max(0, pos - max_chars/4)`, `end = min(start + max_chars, total)`.
-- First line with a query: `-- match <k> of <n> for "<query>" at character <pos>; characters <start>-<end> of <total>; next match: read_session match=<k+1> --`; the `; next match: …` part only when `k < n`. Then the page text. Then, only when `end < total`, the existing last line `-- more: call read_session with offset=<end> (<total> characters in all) --`.
+- First line with a query: `-- match <k> of <n> for "<query>" at character <pos>; characters <start>-<end> of <total>; next match: read_session query=<%q query> match=<k+1> --`; the `; next match: …` part only when `k < n`. Then the page text. Then, only when `end < total`, the existing last line `-- more: call read_session with offset=<end> (<total> characters in all) --`.
 - `match` ≤ 0 or absent means 1. Ignored without a query.
 - An empty or whitespace-only `query` is treated as absent.
 - `query` with `offset > 0`: `isError` text `pass offset or query, not both`. `offset: 0` with a query is allowed.
@@ -52,7 +52,7 @@
 
   - `TestFindMatches`: `findMatches([]rune("aaaa"), "aa")` = `[0 2]`; `findMatches([]rune("Foo foo FOO"), "foo")` = `[0 4 8]`; `findMatches([]rune("İİ ab"), "AB")` = `[3]` (positions in runes of the original, though `İ` lowers to a 1-byte rune); `findMatches([]rune("abc"), "zz")` = empty.
   - `TestReadSession_QueryMatches`: session text `"alpha " + strings.Repeat("x", 100) + " needle one " + strings.Repeat("y", 100) + " NEEDLE two"`, `max_chars` 40.
-    - `query:"needle"` → first line starts `-- match 1 of 2 for "needle" at character <p1>; characters <p1-10>-<p1+30> of <total>; next match: read_session match=2 --`, where `p1` is the rune index of `needle` in the full read; the page contains `needle one`; the text ends with the `-- more: … offset=<p1+30> …` line.
+    - `query:"needle"` → first line starts `-- match 1 of 2 for "needle" at character <p1>; characters <p1-10>-<p1+30> of <total>; next match: read_session query="needle" match=2 --`, where `p1` is the rune index of `needle` in the full read; the page contains `needle one`; the text ends with the `-- more: … offset=<p1+30> …` line.
     - `query:"needle","match":2` → first line has `match 2 of 2`, no `next match`; the page contains `NEEDLE two`; no `-- more:` line (the page reaches the end).
     - `query:"needle","match":3` → `isError`, text `only 2 matches for "needle"`.
     - `query:"alpha","max_chars":200` (the match sits within the first 50 runes, after the `[user] <time>` line) → `characters 0-200`.
