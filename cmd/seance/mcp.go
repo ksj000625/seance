@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/ksj000625/seance/internal/index"
 	"github.com/ksj000625/seance/internal/source"
@@ -59,7 +62,7 @@ func schema(required []string, props map[string]any) map[string]any {
 var mcpTools = []map[string]any{
 	{
 		"name":        "search_sessions",
-		"description": "Full-text search over the user's past Claude Code and Codex sessions, including sessions the tools have deleted. Use it when the user refers to earlier work ('last time', 'what did we decide', 'that session about X') or when context from a previous session would help. Matches the query as one exact phrase, so search for a short distinctive phrase.",
+		"description": "Full-text search over the user's past Claude Code and Codex sessions, including sessions the tools have deleted. Use it when the user refers to earlier work ('last time', 'what did we decide', 'that session about X') or when context from a previous session would help. Matches the query as one exact phrase, so search for a short distinctive phrase. Then read around a hit with read_session, passing the same phrase as query.",
 		"inputSchema": schema([]string{"query"}, map[string]any{
 			"query": map[string]any{"type": "string"},
 			"limit": map[string]any{"type": "integer", "maximum": 50, "default": 10},
@@ -77,11 +80,13 @@ var mcpTools = []map[string]any{
 	},
 	{
 		"name":        "read_session",
-		"description": "Read the transcript of one past session found with search_sessions or list_sessions. Long transcripts come in pages; follow the offset in the last line.",
+		"description": "Read the transcript of one past session found with search_sessions or list_sessions. Long transcripts come in pages; follow the offset in the last line. To jump to where a phrase appears, pass it as query (and match for later occurrences) instead of offset.",
 		"inputSchema": schema([]string{"key"}, map[string]any{
 			"key":       map[string]any{"type": "string", "description": "session id or a prefix of 8 or more characters"},
 			"offset":    map[string]any{"type": "integer", "default": 0},
 			"max_chars": map[string]any{"type": "integer", "maximum": 20000, "default": 8000},
+			"query":     map[string]any{"type": "string", "description": "phrase to jump to"},
+			"match":     map[string]any{"type": "integer", "default": 1},
 		}),
 	},
 }
@@ -254,6 +259,8 @@ var mcpCallTool = func(c source.Config, name string, raw json.RawMessage) (mcpTo
 			Key      string `json:"key"`
 			Offset   int    `json:"offset"`
 			MaxChars *int   `json:"max_chars"`
+			Query    string `json:"query"`
+			Match    *int   `json:"match"`
 		}
 		if err := dec(&a); err != nil {
 			return bad(err.Error()), nil
@@ -264,8 +271,15 @@ var mcpCallTool = func(c source.Config, name string, raw json.RawMessage) (mcpTo
 		if a.Offset < 0 {
 			return bad("offset must not be negative"), nil
 		}
+		if strings.TrimSpace(a.Query) == "" {
+			a.Query = ""
+		}
+		if a.Query != "" && a.Offset > 0 {
+			return bad("pass offset or query, not both"), nil
+		}
 		max := clampLimit(a.MaxChars, 8000, 20000)
-		run = func(db *index.DB) mcpToolResult { return mcpRead(c, db, a.Key, a.Offset, max) }
+		match := clampLimit(a.Match, 1, math.MaxInt)
+		run = func(db *index.DB) mcpToolResult { return mcpRead(c, db, a.Key, a.Offset, max, a.Query, match) }
 	default:
 		return mcpToolResult{}, &mcpError{-32602, "unknown tool: " + name}
 	}
@@ -283,7 +297,30 @@ var mcpCallTool = func(c source.Config, name string, raw json.RawMessage) (mcpTo
 	return run(db), nil
 }
 
-func mcpRead(c source.Config, db *index.DB, key string, offset, max int) mcpToolResult {
+// findMatches returns the rune positions of non-overlapping, case-insensitive occurrences of query in text.
+// It lowers rune by rune so positions index the original text.
+func findMatches(text []rune, query string) []int {
+	q := []rune(query)
+	for i, r := range q {
+		q[i] = unicode.ToLower(r)
+	}
+	low := make([]rune, len(text))
+	for i, r := range text {
+		low[i] = unicode.ToLower(r)
+	}
+	var pos []int
+	for i := 0; len(q) > 0 && i+len(q) <= len(low); {
+		if slices.Equal(low[i:i+len(q)], q) {
+			pos = append(pos, i)
+			i += len(q)
+		} else {
+			i++
+		}
+	}
+	return pos
+}
+
+func mcpRead(c source.Config, db *index.DB, key string, offset, max int, query string, match int) mcpToolResult {
 	s, err := db.Resolve(key)
 	var amb *index.AmbiguousError
 	switch {
@@ -304,6 +341,46 @@ func mcpRead(c source.Config, db *index.DB, key string, offset, max int) mcpTool
 	}
 	rs := []rune(buf.String())
 	total := len(rs)
+	if query != "" {
+		ms := findMatches(rs, query)
+		if len(ms) == 0 {
+			// search_sessions credits subagent hits to the parent, so point the model at the subagent.
+			var ids []string
+			kids, _ := db.Children(s.Key)
+			for _, k := range kids {
+				var kb bytes.Buffer
+				if index.WriteTranscript(c, k, &kb) == nil && len(findMatches([]rune(kb.String()), query)) > 0 {
+					ids = append(ids, k.NativeID)
+				}
+			}
+			switch len(ids) {
+			case 0:
+			case 1:
+				return toolText(fmt.Sprintf("%q does not appear in this session but appears in its subagent session %s; read it with read_session key=%s query=%q", query, ids[0], ids[0], query), true)
+			default:
+				return toolText(fmt.Sprintf("%q does not appear in this session but appears in its subagent sessions %s; read one with read_session key=%s query=%q", query, strings.Join(ids, ", "), ids[0], query), true)
+			}
+			return toolText(fmt.Sprintf("%q does not appear in this session (%d characters)", query, total), true)
+		}
+		if match > len(ms) {
+			return toolText(fmt.Sprintf("only %d matches for %q", len(ms), query), true)
+		}
+		pos := ms[match-1]
+		start := pos - max/4
+		if start < 0 {
+			start = 0
+		}
+		end := min(start+max, total)
+		head := fmt.Sprintf("-- match %d of %d for %q at character %d; characters %d-%d of %d", match, len(ms), query, pos, start, end, total)
+		if match < len(ms) {
+			head += fmt.Sprintf("; next match: read_session query=%q match=%d", query, match+1)
+		}
+		out := head + " --\n" + string(rs[start:end])
+		if end < total {
+			out += fmt.Sprintf("\n-- more: call read_session with offset=%d (%d characters in all) --", end, total)
+		}
+		return toolText(out, false)
+	}
 	if offset > total {
 		return toolText(fmt.Sprintf("offset %d is past the end (%d characters in all)", offset, total), true)
 	}
