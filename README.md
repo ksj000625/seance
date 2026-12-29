@@ -89,7 +89,7 @@ If you agree, `seance install` registers `seance mcp` as an MCP server in Claude
 
 > What did we decide about retries in the payment session last week?
 
-The tools appear in sessions started after registration, not in sessions that are already open. `seance uninstall` removes the registration. The tools read every session in the backups, from any project, so an agent working in one project can see what was said in another.
+In a long session, the agent can jump straight to where the phrase it searched for appears. The tools appear in sessions started after registration, not in sessions that are already open. `seance uninstall` removes the registration. The tools read every session in the backups, from any project, so an agent working in one project can see what was said in another.
 
 ## Commands
 
