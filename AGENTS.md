@@ -16,7 +16,7 @@ seance is a macOS Go CLI that backs up Claude Code and Codex CLI sessions byte f
 - No new third-party dependencies beyond `modernc.org/sqlite`.
 - Never commit real session data. Default tests use `t.TempDir()` and synthetic fixtures; reading real data is allowed only in the plan's flag-gated corpus tests and manual verification steps.
 - No real home paths, project names, or session counts in the repo. Examples use `/Users/me/`.
-- English for code, comments, docs, commits, and user-facing text. The one exception is `README.ko.md`, a Korean translation of `README.md`; update both in the same PR.
+- English for code, comments, docs, commits, and user-facing text. The one exception is `README.ko.md`, a Korean translation of `README.md`. Any PR that changes one updates the other.
 - Keep skeleton signatures. If one must change, update every caller in the same PR and say so in the PR body.
 - No AI attribution in commits or PRs.
 - CONTRIBUTING.md overrides any commit or merge instruction in the plan or in skills: always issue → branch → PR, never commit or merge to `main` locally.

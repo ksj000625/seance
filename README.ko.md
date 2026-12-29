@@ -17,9 +17,9 @@
 
 | | |
 |---|---|
-| 🗄️ **백업** | 5분마다 새로 생기거나 바뀐 세션 파일을 바이트 단위 그대로 복사합니다. 따로 실행할 필요가 없고, 백업은 원본보다 최대 5분 늦습니다. |
-| 🔍 **찾기** | 두 도구의 세션을 프로젝트별로 묶은 목록 하나와 전문 검색 하나로 터미널이나 로컬 웹 UI에서 찾습니다. |
-| ↩️ **이어 하기** | 어떤 세션이든 정확한 `cd … && claude --resume …` / `codex resume …` 명령을 실행하거나 출력합니다. |
+| 🗄️ **백업** | 5분마다 새로 생기거나 바뀐 세션 파일을 바이트 그대로 복사합니다. 따로 실행할 필요가 없고, 백업은 원본보다 최대 5분 늦습니다. |
+| 🔍 **찾기** | 두 도구의 세션을 프로젝트별 목록 하나로 모아 보고, 한 번에 전문 검색합니다. 터미널과 로컬 웹 UI 모두 됩니다. |
+| ↩️ **이어 가기** | 어떤 세션이든 정확한 `cd … && claude --resume …` / `codex resume …` 명령을 실행하거나 출력합니다. |
 | 🪄 **복원** | 삭제된 세션을 원래 경로에 되돌려 놓아, 도구가 다시 이어 갈 수 있게 합니다. |
 
 ## 동작 방식
@@ -49,9 +49,9 @@ flowchart LR
   B -->|"seance restore"| X
 ```
 
-1. **동기화.** launchd 작업이 5분마다, 그리고 로그인할 때 `seance sync`를 실행합니다. 세션 폴더를 훑어서, 길어지기만 한 파일은 새로 붙은 바이트만 덧붙이고, 다른 식으로 바뀐 파일은 통째로 새로 복사합니다. 새로 바뀐 것이 없으면 1초도 걸리지 않습니다.
+1. **동기화(sync).** launchd 작업이 5분마다, 그리고 로그인할 때 `seance sync`를 실행합니다. 세션 폴더를 훑어서, 길어지기만 한 파일은 새로 붙은 바이트만 덧붙이고, 다른 식으로 바뀐 파일은 통째로 새로 복사합니다. 바뀐 것이 없으면 1초도 걸리지 않습니다.
 2. **인덱싱.** 바뀐 백업만 파싱해 SQLite 전문 검색 인덱스에 넣습니다. 인덱스는 언제든 버려도 됩니다. `seance reindex`가 백업에서 다시 만듭니다.
-3. **사용.** `list`와 `search`는 인덱스를 읽고, `show`와 웹 UI는 대화 내용을 백업에서 직접 읽습니다. `restore`는 백업을 원래 위치로 복사해 되돌립니다.
+3. **사용.** `list`와 `search`는 인덱스를 읽고, `show`와 웹 UI는 인덱스에 더해 대화 내용을 백업에서 직접 읽습니다. `restore`는 백업을 원래 위치로 복사해 되돌립니다.
 
 상주하는 데몬은 없습니다. sync는 매번 시작해서 일을 마치고 끝납니다.
 
@@ -76,18 +76,18 @@ sequenceDiagram
 
 ## 안전 보장
 
-seance는 버그가 나더라도 백업 한 번을 놓치는 데서 그치고, 데이터를 잃지는 않도록 만들었습니다.
+seance는 버그가 나더라도 백업 한 번을 놓치는 데서 그치고, 데이터를 잃지는 않도록 설계되어 있습니다.
 
-- **에이전트 도구 폴더는 읽기만 합니다.** `~/.claude`와 `~/.codex` 아래의 어떤 것도 고치거나 지우지 않습니다. 유일하게 쓰는 경우는 `seance restore`이고, 그것도 파일이 없는 경로에만 씁니다.
+- **seance는 에이전트 도구 폴더를 읽기만 합니다.** `~/.claude`와 `~/.codex` 아래의 어떤 것도 고치거나 지우지 않습니다. 유일하게 쓰는 경우는 `seance restore`이고, 그것도 파일이 없는 경로에만 씁니다.
 - **복원은 덮어쓰지 않습니다.** 대상 경로에 이미 파일이 있으면 그 파일은 건너뜁니다.
 - **백업을 자르거나 덮어쓰지 않습니다.** 세션 파일이 줄어들거나 다시 쓰이면, 이전 백업은 새 사본 옆에 `*.prev-<time>`으로 남습니다. 이전 버전은 자동으로 지우지 않습니다.
 - **망가진 세션 파일이 있어도 백업은 멈추지 않습니다.** 복사는 바이트 그대로 하고, 파싱은 별도 단계라서 실패해도 검색에만 영향이 갑니다.
-- **오래 안 쓴 백업은 지우지 않고 압축합니다.** 7일 동안 바뀌지 않은 백업은 `.gz`로 저장합니다. 원본 그대로 풀리는지 확인한 다음에야 압축 전 사본을 지웁니다.
+- **한동안 바뀌지 않은 백업은 지우지 않고 압축합니다.** 7일 동안 바뀌지 않은 백업은 `.gz`로 저장합니다. `.gz`가 원본과 똑같이 풀리는지 확인한 다음에야 압축 전 사본을 지웁니다.
 - **웹 UI는 이 컴퓨터에서만 열립니다.** `127.0.0.1`에서 임의의 포트로 열리고, 실행할 때마다 새로 만드는 임의 토큰이 있어야 접속됩니다.
 
 ## 빠른 시작
 
-소스에서 빌드하려면 macOS와 Go가 필요합니다.
+macOS에서만 동작하며, 소스에서 빌드하려면 Go가 필요합니다.
 
 ```sh
 ./scripts/build.sh      # dist/seance-darwin-arm64, dist/seance-darwin-amd64를 빌드하고 install.sh를 복사
@@ -117,12 +117,12 @@ cd '/Users/me/app' && claude --resume 3f9a1c2e-5b7d-4e21-9c0a-8d6f1e2b4a90
 
 브라우저가 편하다면 `seance ui`를 실행하세요. 프로젝트 트리, 검색, 대화 내용, resume 명령 복사 버튼, 그리고 삭제된 세션에는 Restore 버튼이 있는 로컬 페이지가 열립니다.
 
-**Gatekeeper.** 미리 빌드된 바이너리를 브라우저로 내려받았다면 격리(quarantine) 표시가 붙어 있습니다. `install.sh`는 설치하는 사본에서 이 표시를 지웁니다. 그래도 macOS가 "개발자를 확인할 수 없기 때문에 열 수 없습니다"라고 하면, 시스템 설정 → 개인정보 보호 및 보안에서 **그래도 열기**를 누르거나 `xattr -d com.apple.quarantine ~/.local/bin/seance`를 실행하세요.
+**Gatekeeper.** 미리 빌드된 바이너리를 브라우저로 내려받았다면 격리(quarantine) 표시가 붙어 있습니다. `install.sh`는 설치하는 사본에서 이 표시를 지웁니다. 그래도 macOS가 개발자를 확인할 수 없다며 열지 않으면, 시스템 설정 → 개인정보 보호 및 보안에서 **그래도 열기**를 누르거나 `xattr -d com.apple.quarantine ~/.local/bin/seance`를 실행하세요.
 
 ## 명령
 
 ```
-seance install            소스 경로 확정 → config.json, LaunchAgent 설치·로드, 첫 sync
+seance install            원본 세션 경로 확정 → config.json, LaunchAgent 설치·로드, 첫 sync
 seance uninstall          LaunchAgent 제거 (백업은 남음)
 seance sync               훑기 → 백업 → 인덱싱 (launchd가 실행하는 것)
 seance list [--project <path>] [--deleted] [--harness claude|codex] [--subagents]
@@ -132,7 +132,7 @@ seance resume <key>       세션 이어 가기 (도구를 실행하고, 못 하�
 seance restore <key>      삭제된 세션을 원래 경로로 복원 (덮어쓰지 않음)
 seance ui                 127.0.0.1의 임의 포트와 토큰으로 로컬 웹 UI 실행; Ctrl-C로 종료
 seance reindex            백업에서 검색 인덱스를 다시 만듦
-seance doctor             경로, 권한, launchd 상태, 마지막 sync, 백업 크기, Codex 대화가 rollout 파일 밖에 저장되는지 점검
+seance doctor             경로, 권한, launchd 상태, 마지막 sync, 백업 크기, codex drift(Codex가 대화를 세션 파일 밖에 저장하는지) 점검
 ```
 
 `<key>`에는 git 커밋 해시처럼 세션 id의 앞 8자 이상을 쓰면 됩니다. 앞부분이 여러 세션과 겹치면 후보를 보여 줍니다.
@@ -144,9 +144,9 @@ Claude 서브에이전트 세션은 혼자 이어 갈 수 없어서, 서브에�
 seance가 보관하는 모든 것은 `~/Library/Application Support/seance/`에 있습니다.
 
 ```
-backups/claude/, backups/codex/   바이트 그대로 사본 (오래 안 쓰면 .gz); 이전 버전은 *.prev-<time>
+backups/claude/, backups/codex/   바이트 그대로 사본 (한동안 안 바뀌면 .gz); 이전 버전은 *.prev-<time>
 state.db                          검색 인덱스 (`seance reindex`로 다시 만들 수 있음)
-config.json                       소스 경로
+config.json                       원본 세션 경로
 last_sync.json, logs/sync.log     마지막 sync 보고와 로그
 ```
 
@@ -171,7 +171,7 @@ go build -o seance ./cmd/seance
 cmd/seance/        CLI 진입점, 하위 명령
 internal/source/   백업 대상 (원본 파일은 읽기 전용)
 internal/backup/   증분 복사 + 이전 버전 보존 (parse나 index에 의존하면 안 됨)
-internal/parse/    Claude·Codex 세션 파일을 관대하게 읽는 파서
+internal/parse/    Claude·Codex 세션 파일을 형식이 조금 어긋나도 읽어 내는 파서
 internal/index/    state.db 검색 인덱스 (백업에서 다시 만들 수 있음)
 internal/restore/  resume 명령, 삭제된 세션 복원 (빈 경로에만 씀)
 internal/web/      로컬 웹 UI (127.0.0.1 + 토큰)
@@ -179,7 +179,7 @@ internal/web/      로컬 웹 UI (127.0.0.1 + 토큰)
 
 의존 방향은 `arch_test.go`가 강제합니다.
 
-설계와 기여 문서는 영어로만 있습니다.
+설계와 기여 문서는 영어로만 작성되어 있습니다.
 
 - 설계: [docs/2026-11-17-session-backup-design.md](docs/2026-11-17-session-backup-design.md)
 - 조사: [docs/2026-11-17-session-backup-draft-v2.md](docs/2026-11-17-session-backup-draft-v2.md) · 측정: [docs/measurements.md](docs/measurements.md)

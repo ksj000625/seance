@@ -117,7 +117,7 @@ cd '/Users/me/app' && claude --resume 3f9a1c2e-5b7d-4e21-9c0a-8d6f1e2b4a90
 
 Prefer a browser? `seance ui` opens a local page with the project tree, search, transcripts, a copy-resume-command button, and a Restore button on deleted sessions.
 
-**Gatekeeper.** If you got a prebuilt binary through a browser, it carries a quarantine flag. `install.sh` removes it from the copy it installs. If macOS still says "cannot be opened because the developer cannot be verified", open System Settings → Privacy & Security, click **Open Anyway**, or run `xattr -d com.apple.quarantine ~/.local/bin/seance`.
+**Gatekeeper.** If you got a prebuilt binary through a browser, it carries a quarantine flag. `install.sh` removes it from the copy it installs. If macOS still refuses to open it because the developer cannot be verified, open System Settings → Privacy & Security, click **Open Anyway**, or run `xattr -d com.apple.quarantine ~/.local/bin/seance`.
 
 ## Commands
 
@@ -132,7 +132,7 @@ seance resume <key>       continue the session (runs the tool, or prints the com
 seance restore <key>      restore a deleted session to its original path (never overwrites)
 seance ui                 local web UI on 127.0.0.1 with a random port and token; Ctrl-C to quit
 seance reindex            rebuild the search index from backups
-seance doctor             paths, permissions, launchd status, last sync, backup size, Codex drift
+seance doctor             paths, permissions, launchd status, last sync, backup size, codex drift (Codex keeping a conversation outside its session files)
 ```
 
 `<key>` accepts a prefix of 8 or more characters of the session id, like a git commit hash. An ambiguous prefix lists the candidates.
