@@ -23,8 +23,8 @@ var commands = map[string]func(args []string) int{
 
 const usage = `usage: seance <command> [args]
 
-  install     resolve source paths, register launchd job, run first sync
-  uninstall   unregister launchd job (backups are kept)
+  install     resolve source paths, register launchd job, run first sync, register the MCP server [--no-mcp]
+  uninstall   unregister launchd job and the MCP server (backups are kept)
   sync        scan → back up → index
   reindex     rebuild the index from backups
   list        list sessions [--project path] [--deleted] [--harness claude|codex] [--subagents]

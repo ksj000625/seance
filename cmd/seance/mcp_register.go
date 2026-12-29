@@ -2,12 +2,14 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // mcpClient describes how to register the seance MCP server with one agent CLI.
@@ -37,7 +39,9 @@ var mcpClients = []mcpClient{
 var (
 	lookPath = exec.LookPath
 	runCLI   = func(name string, args ...string) (string, error) {
-		out, err := exec.Command(name, args...).CombinedOutput()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 		return string(out), err
 	}
 	stdinIsTerminal = func() bool {
@@ -105,7 +109,7 @@ func setupMCP(w io.Writer, in io.Reader, exe string, noMCP bool) {
 	for _, c := range found {
 		_, _ = runCLI(c.Bin, c.Remove(exe)...) // absent on a first install; add reports real problems
 		if out, err := runCLI(c.Bin, c.Add(exe)...); err != nil {
-			fmt.Fprintf(w, "could not register with %s: %v: %s\n  run by hand: %s\n", c.Label, err, strings.TrimSpace(out), c.byHand(exe))
+			fmt.Fprintf(w, "could not register with %s (any previous seance entry was removed): %v: %s\n  run by hand: %s\n", c.Label, err, strings.TrimSpace(out), c.byHand(exe))
 			continue
 		}
 		fmt.Fprintf(w, "registered seance with %s: %s\n", c.Label, c.byHand(exe))

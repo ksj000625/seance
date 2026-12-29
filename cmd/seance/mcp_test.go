@@ -234,8 +234,9 @@ func TestReadSession_Pages(t *testing.T) {
 	}
 	text, isErr = toolCall(t, c, "read_session", `{"key":"`+cliUUID[:8]+`","max_chars":5}`)
 	total := len([]rune(want.String()))
+	hdr := "-- characters 0-5 of " + itoa(total) + "; next: read_session offset=5 --\n"
 	more := "\n-- more: call read_session with offset=5 (" + itoa(total) + " characters in all) --"
-	if isErr || text != string([]rune(want.String())[:5])+more {
+	if isErr || text != hdr+string([]rune(want.String())[:5])+more {
 		t.Errorf("paged read = %q, %v", text, isErr)
 	}
 	text, isErr = toolCall(t, c, "read_session", `{"key":"`+cliUUID[:8]+`","offset":`+itoa(total+1)+`}`)
@@ -275,6 +276,9 @@ func TestReadSession_PagesMultibyte(t *testing.T) {
 			t.Fatalf("page at %d = %q, %v", off, text, isErr)
 		}
 		page, _, cut := strings.Cut(text, "\n-- more: ")
+		if cut {
+			_, page, _ = strings.Cut(page, " --\n")
+		}
 		got.WriteString(page)
 		if !cut {
 			break
@@ -283,6 +287,19 @@ func TestReadSession_PagesMultibyte(t *testing.T) {
 	}
 	if got.String() != full {
 		t.Errorf("pages = %q, want %q", got.String(), full)
+	}
+}
+
+func TestServeMCP_PanicBecomesError(t *testing.T) {
+	old := mcpCallTool
+	t.Cleanup(func() { mcpCallTool = old })
+	mcpCallTool = func(source.Config, string, json.RawMessage) (mcpToolResult, *mcpError) { panic("boom") }
+	r := mcpCall(t, homeConfig(t),
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"ping"}`)
+	e, _ := r[0]["error"].(map[string]any)
+	if len(r) != 2 || e["code"] != float64(-32603) || e["message"] != "internal error: boom" {
+		t.Errorf("replies = %v", r)
 	}
 }
 

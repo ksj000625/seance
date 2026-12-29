@@ -139,7 +139,7 @@ func TestSetupMCP_AddFails(t *testing.T) {
 	fakeCLIs(t, both, map[string]bool{"claude add": true}, true)
 	var out bytes.Buffer
 	setupMCP(&out, strings.NewReader("\n"), "/opt/s", false)
-	for _, s := range []string{"could not register with Claude Code", "run by hand", "boom", "registered seance with Codex"} {
+	for _, s := range []string{"could not register with Claude Code (any previous seance entry was removed)", "run by hand", "boom", "registered seance with Codex"} {
 		if !strings.Contains(out.String(), s) {
 			t.Errorf("output missing %q:\n%s", s, out.String())
 		}

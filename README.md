@@ -89,7 +89,7 @@ Prefer a browser? `seance ui` opens a local page with the project tree, search, 
 
 > What did we decide about retries in the payment session last week?
 
-`seance uninstall` removes the registration. The tools read every session in the backups, from any project, so an agent working in one project can see what was said in another.
+The tools appear in sessions started after registration, not in sessions that are already open. `seance uninstall` removes the registration. The tools read every session in the backups, from any project, so an agent working in one project can see what was said in another.
 
 ## Commands
 

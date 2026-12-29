@@ -629,7 +629,7 @@ func TestDoctor_MCPChecks(t *testing.T) {
 	findCheck(t, cs, "mcp: codex")
 }
 
-func TestDoctor_MCPChecksExactPathAndUnknownExe(t *testing.T) {
+func TestDoctor_MCPChecksExactPath(t *testing.T) {
 	exe, err := resolvedExe()
 	if err != nil {
 		t.Fatal(err)

@@ -60,8 +60,8 @@ All three are read-only and return one text content item. Rows use the CLI's `se
   Wraps `db.Search`. Each hit is its session line plus the snippet, as `seance search` prints them.
 - **`list_sessions`** `{project?: string, harness?: "claude"|"codex", deleted_only?: boolean, limit?: integer (default 20, max 100)}`
   Wraps `db.List` (subagents excluded), newest first, cut to `limit`, with a final line "N more not shown" when cut. `project` is an exact working-directory path.
-- **`read_session`** `{key: string, offset?: integer (default 0), max_chars?: integer (default 20000, max 100000)}`
-  Resolves `key` like `seance show` (prefix of 8+ characters, subagent keys included), renders the transcript with `index.WriteTranscript`, and returns the runes `[offset, offset+max_chars)`. A cut ends with a line `-- more: call read_session with offset=<next> (<total> characters in all) --`. The cut is on rune boundaries; cutting mid-message is fine.
+- **`read_session`** `{key: string, offset?: integer (default 0), max_chars?: integer (default 8000, max 20000)}`
+  Resolves `key` like `seance show` (prefix of 8+ characters, subagent keys included), renders the transcript with `index.WriteTranscript`, and returns the runes `[offset, offset+max_chars)`. A cut page starts with a line `-- characters <offset>-<end> of <total>; next: read_session offset=<end> --` (no header when the page reaches the end) and ends with a line `-- more: call read_session with offset=<next> (<total> characters in all) --`. The cut is on rune boundaries; cutting mid-message is fine. The limits are small because Claude Code limits MCP tool output (`MAX_MCP_OUTPUT_TOKENS`, default 25,000 tokens) and Korean text is about one token per character.
 
 Tool descriptions are the part that makes the model reach for seance, so they state when to use the tool, not only what it does. Draft:
 

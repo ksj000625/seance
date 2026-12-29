@@ -15,7 +15,7 @@
 - No new third-party dependencies beyond `modernc.org/sqlite`.
 - seance never opens or writes `~/.claude.json`, `~/.claude/`, or `~/.codex/` for registration; only the CLIs' own `mcp add|remove|get` commands touch them.
 - Tools are read-only: `search_sessions`, `list_sessions`, `read_session`. No restore or resume tool.
-- Limits: search default 10 / max 50; list default 20 / max 100; read `max_chars` default 20000 / max 100000. A value ≤ 0 means the default; a value above the max is clamped to the max.
+- Limits: search default 10 / max 50; list default 20 / max 100; read `max_chars` default 8000 / max 20000 (a cut page starts with a `-- characters <offset>-<end> of <total>; next: read_session offset=<end> --` header; Claude Code limits MCP tool output, `MAX_MCP_OUTPUT_TOKENS` default 25,000 tokens, and Korean text is about one token per character). A value ≤ 0 means the default; a value above the max is clamped to the max.
 - Supported protocol versions: `2025-06-18`, `2025-03-26`, `2024-11-05`; fallback `2025-06-18`.
 - stdout of `seance mcp` carries protocol messages only; anything else goes to stderr.
 - Default `go test` never runs `claude`, `codex`, or `launchctl`, and never touches the real `~/.claude`, `~/.codex`, or `~/Library` (use `homeConfig(t)` / `t.TempDir()`).

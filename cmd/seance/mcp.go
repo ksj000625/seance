@@ -81,7 +81,7 @@ var mcpTools = []map[string]any{
 		"inputSchema": schema([]string{"key"}, map[string]any{
 			"key":       map[string]any{"type": "string", "description": "session id or a prefix of 8 or more characters"},
 			"offset":    map[string]any{"type": "integer", "default": 0},
-			"max_chars": map[string]any{"type": "integer", "maximum": 100000, "default": 20000},
+			"max_chars": map[string]any{"type": "integer", "maximum": 20000, "default": 8000},
 		}),
 	},
 }
@@ -96,7 +96,7 @@ func mcpVersion() string {
 // serveMCP answers newline-delimited JSON-RPC requests from in on out until in closes.
 func serveMCP(c source.Config, in io.Reader, out io.Writer) error {
 	sc := bufio.NewScanner(in)
-	sc.Buffer(nil, 4<<20)
+	sc.Buffer(nil, 4<<20) // a line over 4 MiB ends the server on purpose: requests are small, so a client sending that is broken
 	enc := json.NewEncoder(out)
 	enc.SetEscapeHTML(false)
 	null := json.RawMessage("null")
@@ -125,7 +125,12 @@ func serveMCP(c source.Config, in io.Reader, out io.Writer) error {
 	return sc.Err()
 }
 
-func mcpHandle(c source.Config, req mcpRequest) (any, *mcpError) {
+func mcpHandle(c source.Config, req mcpRequest) (res any, merr *mcpError) {
+	defer func() {
+		if r := recover(); r != nil {
+			res, merr = nil, &mcpError{-32603, fmt.Sprintf("internal error: %v", r)}
+		}
+	}()
 	switch req.Method {
 	case "initialize":
 		var p struct {
@@ -152,11 +157,11 @@ func mcpHandle(c source.Config, req mcpRequest) (any, *mcpError) {
 			Arguments json.RawMessage `json:"arguments"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
-		res, merr := mcpCallTool(c, p.Name, p.Arguments)
+		r, merr := mcpCallTool(c, p.Name, p.Arguments)
 		if merr != nil {
 			return nil, merr
 		}
-		return res, nil
+		return r, nil
 	}
 	return nil, &mcpError{-32601, "method not found: " + req.Method}
 }
@@ -172,7 +177,8 @@ func clampLimit(v *int, def, max int) int {
 	return *v
 }
 
-func mcpCallTool(c source.Config, name string, raw json.RawMessage) (mcpToolResult, *mcpError) {
+// A variable so tests can make a tool call panic.
+var mcpCallTool = func(c source.Config, name string, raw json.RawMessage) (mcpToolResult, *mcpError) {
 	bad := func(msg string) mcpToolResult { return toolText("invalid arguments: "+msg, true) }
 	dec := func(v any) error {
 		if len(raw) == 0 || string(raw) == "null" {
@@ -258,7 +264,7 @@ func mcpCallTool(c source.Config, name string, raw json.RawMessage) (mcpToolResu
 		if a.Offset < 0 {
 			return bad("offset must not be negative"), nil
 		}
-		max := clampLimit(a.MaxChars, 20000, 100000)
+		max := clampLimit(a.MaxChars, 8000, 20000)
 		run = func(db *index.DB) mcpToolResult { return mcpRead(c, db, a.Key, a.Offset, max) }
 	default:
 		return mcpToolResult{}, &mcpError{-32602, "unknown tool: " + name}
@@ -305,7 +311,7 @@ func mcpRead(c source.Config, db *index.DB, key string, offset, max int) mcpTool
 	if end >= total {
 		return toolText(string(rs[offset:]), false)
 	}
-	return toolText(fmt.Sprintf("%s\n-- more: call read_session with offset=%d (%d characters in all) --", string(rs[offset:end]), end, total), false)
+	return toolText(fmt.Sprintf("-- characters %d-%d of %d; next: read_session offset=%d --\n%s\n-- more: call read_session with offset=%d (%d characters in all) --", offset, end, total, end, string(rs[offset:end]), end, total), false)
 }
 
 func runMCP(args []string) int {
