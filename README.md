@@ -32,7 +32,7 @@ cd seance
 seance doctor           # every line should show ✓
 ```
 
-`seance install` writes `config.json`, registers the launchd job `local.seance.sync`, and runs the first sync. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add. It also asks whether Claude Code and Codex may search your past sessions through MCP; `--no-mcp` skips the question (`./dist/install.sh --no-mcp` works too).
+`seance install` writes `config.json`, registers the launchd job `local.seance.sync`, and runs the first sync. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add. It also asks whether Claude Code and Codex may search your past sessions through MCP; `--no-mcp` skips the question (`./dist/install.sh --no-mcp` works too). Run without a terminal, for example from a script or an agent's shell, it neither asks nor registers, and prints the two commands to run instead.
 
 **Gatekeeper.** A binary someone sends you, for example through a browser download, carries a quarantine flag. `install.sh` removes it from the copy it installs. If macOS still refuses to open it because the developer cannot be verified, open System Settings → Privacy & Security, click **Open Anyway**, or run `xattr -d com.apple.quarantine ~/.local/bin/seance`.
 
@@ -54,7 +54,7 @@ There is no background daemon. Each sync starts, does its work, and exits.
 
 seance is built so that a bug costs you a missed backup, never lost data.
 
-- **Your agent folders are read-only to seance.** It never edits or deletes anything under `~/.claude` or `~/.codex`. The one write is `seance restore`, and only into a path where no file exists.
+- **Your agent folders are read-only to seance.** It never edits or deletes anything under `~/.claude` or `~/.codex`. There are two exceptions. `seance restore` writes only into a path where no file exists. `seance install`, after you say yes, runs `claude mcp add` and `codex mcp add`, and `seance uninstall` runs their `mcp remove`; each tool edits its own config file (`~/.claude.json`, `~/.codex/config.toml`), and seance never opens those files itself.
 - **Restore never overwrites.** If a file is already at the target path, that file is skipped.
 - **Backups are never truncated or overwritten.** If a session file shrinks or is rewritten, the old backup is kept as `*.prev-<time>` next to the new copy. Old versions are never pruned automatically.
 - **A broken session file does not stop the backup.** Copying works on raw bytes. Parsing is a separate step whose failures only affect search.
