@@ -11,7 +11,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"unicode"
@@ -91,13 +90,6 @@ var mcpTools = []map[string]any{
 	},
 }
 
-func mcpVersion() string {
-	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
-		return bi.Main.Version
-	}
-	return "dev"
-}
-
 // serveMCP answers newline-delimited JSON-RPC requests from in on out until in closes.
 func serveMCP(c source.Config, in io.Reader, out io.Writer) error {
 	sc := bufio.NewScanner(in)
@@ -149,7 +141,7 @@ func mcpHandle(c source.Config, req mcpRequest) (res any, merr *mcpError) {
 		return map[string]any{
 			"protocolVersion": v,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "seance", "version": mcpVersion()},
+			"serverInfo":      map[string]any{"name": "seance", "version": appVersion()},
 			"instructions":    mcpInstructions,
 		}, nil
 	case "ping":

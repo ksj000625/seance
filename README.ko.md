@@ -27,17 +27,17 @@ seance는 macOS용 CLI로, [Claude Code](https://docs.anthropic.com/en/docs/clau
 
 ## 설치
 
-macOS에서만 동작하며, Go 1.27.3 이상이 필요합니다. 아직 미리 빌드된 릴리스가 없어서 소스를 받아 직접 빌드합니다.
+macOS(Apple silicon, Intel)에서 동작합니다. 최신 릴리스를 내려받아 설치 스크립트를 실행합니다.
 
 ```sh
-git clone https://github.com/ksj000625/seance.git
-cd seance
-./scripts/build.sh      # dist/seance-darwin-arm64, dist/seance-darwin-amd64 빌드
-./dist/install.sh       # 이 Mac에 맞는 바이너리를 ~/.local/bin/seance로 복사하고 `seance install` 실행
+curl -fsSL https://github.com/ksj000625/seance/releases/latest/download/seance-macos.tar.gz | tar xz
+./seance/install.sh     # 이 Mac에 맞는 바이너리를 ~/.local/bin/seance로 복사하고 `seance install` 실행
 seance doctor           # 모든 줄에 ✓가 떠야 정상
 ```
 
-`seance install`은 `config.json`을 쓰고, launchd 작업 `local.seance.sync`를 등록하고, 첫 sync를 실행합니다. `~/.local/bin`이 `PATH`에 없으면 설치 스크립트가 추가할 줄을 알려 줍니다. 설치할 때 Claude Code와 Codex가 MCP로 지난 세션을 검색해도 되는지도 묻습니다. `--no-mcp`를 주면 묻지 않습니다(`./dist/install.sh --no-mcp`도 됩니다). 스크립트나 에이전트의 셸처럼 터미널이 아닌 곳에서 실행하면 묻지도 등록하지도 않고, 찾은 도구마다 직접 실행할 명령을 출력합니다.
+내려받으면 바이너리 두 개와 `install.sh`가 든 `seance/` 폴더가 생기며, 설치가 끝나면 지워도 됩니다. 업데이트할 때도 같은 두 줄을 다시 실행하면 됩니다. 릴리스마다 내려받은 파일을 확인할 수 있는 `SHA256SUMS` 파일도 있습니다. 소스에서 직접 빌드하려면 [개발](#개발)을 보세요.
+
+`seance install`은 `config.json`을 쓰고, launchd 작업 `local.seance.sync`를 등록하고, 첫 sync를 실행합니다. `~/.local/bin`이 `PATH`에 없으면 설치 스크립트가 추가할 줄을 알려 줍니다. 설치할 때 Claude Code와 Codex가 MCP로 지난 세션을 검색해도 되는지도 묻습니다. `--no-mcp`를 주면 묻지 않습니다(`./seance/install.sh --no-mcp`도 됩니다). 스크립트나 에이전트의 셸처럼 터미널이 아닌 곳에서 실행하면 묻지도 등록하지도 않고, 찾은 도구마다 직접 실행할 명령을 출력합니다.
 
 **Gatekeeper.** 다른 사람이 빌드한 바이너리를 브라우저 등으로 내려받으면 격리(quarantine) 표시가 붙습니다. `install.sh`는 설치하는 사본에서 이 표시를 지웁니다. 그래도 macOS가 개발자를 확인할 수 없다며 열지 않으면, 시스템 설정 → 개인정보 보호 및 보안에서 **그래도 열기**를 누르거나 `xattr -d com.apple.quarantine ~/.local/bin/seance`를 실행하세요.
 
@@ -110,6 +110,7 @@ seance restore <key>      삭제된 세션을 원래 경로로 복원 (덮어쓰
 seance mcp                stdio MCP 서버 (Claude Code·Codex가 시작)
 seance ui                 127.0.0.1의 임의 포트와 토큰으로 로컬 웹 UI 실행; Ctrl-C로 종료
 seance reindex            백업에서 검색 인덱스를 다시 만듦
+seance version            버전 출력
 seance doctor             경로, 권한, launchd 상태, 마지막 sync, 백업 크기, MCP 등록, codex drift(Codex가 대화를 세션 파일 밖에 저장하는지) 점검
 ```
 
@@ -144,6 +145,17 @@ rm -rf ~/Library/Application\ Support/seance          # 모든 백업까지 지�
 ./scripts/check.sh               # CI와 같은 전체 검사
 go build -o seance ./cmd/seance
 ```
+
+소스에서 빌드해 설치하려면(Go 1.27.3 이상):
+
+```sh
+git clone https://github.com/ksj000625/seance.git
+cd seance
+./scripts/build.sh      # dist/seance-darwin-arm64, dist/seance-darwin-amd64를 빌드하고 dist/seance-macos.tar.gz로 묶음
+./dist/install.sh
+```
+
+`v0.1.0` 같은 태그를 push하면 `release` workflow가 압축 파일을 빌드해 GitHub 릴리스로 올립니다.
 
 ```
 cmd/seance/        CLI 진입점, 하위 명령
