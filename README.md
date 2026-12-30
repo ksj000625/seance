@@ -136,7 +136,7 @@ To take one session out of search, the web UI, and MCP, for example one with a p
 
 1. Delete it at the source, or the next sync copies it back. For Claude Code, delete `<session id>.jsonl` and the folder of the same name (its subagent sessions) in its project folder under `~/.claude/projects`. For Codex, run `codex delete <session id>`.
 2. In `backups/claude/` or `backups/codex/`, delete every file whose name contains the session id, including the `.gz` and `*.prev-*` copies, and for Claude Code the folder of the same name.
-3. Run `seance reindex`. It rebuilds `state.db` and rewrites the file, so the text does not stay behind in it. Afterwards, check `backups/` once more in case a sync was running while you deleted.
+3. Close `seance ui` if it is open, and run `seance reindex`. It rebuilds `state.db` and rewrites the file, so the text does not stay behind in it. Afterwards, check `backups/` once more in case a sync was running while you deleted; if a file came back, delete it and run `seance reindex` again.
 
 Copies elsewhere stay: a Codex subagent session has its own id, and a session that read this one through MCP keeps what it read in its own transcript.
 

@@ -720,3 +720,26 @@ func TestReset_ForgetsDeletedText(t *testing.T) {
 		}
 	}
 }
+
+func TestReset_ReaderOpenFails(t *testing.T) {
+	c, db := setup(t)
+	putBackup(t, c, source.Claude, proj+"/"+uuid1+".jsonl", claudeJSONL(uuid1, "one"))
+	update(t, c, db)
+	ro, err := OpenReadOnly(filepath.Join(c.DataDir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	tx, err := ro.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM sessions`).Scan(&n); err != nil { // holds a read snapshot
+		t.Fatal(err)
+	}
+	if err := db.Reset(); err == nil || !strings.Contains(err.Error(), "close seance ui") {
+		t.Errorf("Reset with a reader open: err = %v", err)
+	}
+}

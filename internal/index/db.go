@@ -106,11 +106,17 @@ func (db *DB) Reset() error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("reset: %w", err)
 	}
+	// A failure from here on leaves the index empty until the next sync rebuilds it; no data is lost.
 	if _, err := db.Exec("VACUUM"); err != nil {
-		return fmt.Errorf("reset vacuum: %w", err)
+		return fmt.Errorf("reset vacuum (the index refills at the next sync): %w", err)
 	}
-	if _, err := db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+	// A reader (seance ui, an MCP call) blocks the checkpoint without an error: SQLite reports busy=1.
+	var busy, logFrames, done int
+	if err := db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &done); err != nil {
 		return fmt.Errorf("reset checkpoint: %w", err)
+	}
+	if busy != 0 {
+		return fmt.Errorf("reset: another seance process is reading the index, so deleted text may remain in state.db-wal; close seance ui and run seance reindex again")
 	}
 	return nil
 }
