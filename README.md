@@ -27,17 +27,19 @@ Once the file is gone, `claude --resume` and `codex resume` can no longer find i
 
 ## Install
 
-Requires macOS and Go 1.27.3 or later. There are no prebuilt releases yet, so you build it from source:
+Requires macOS 13 or later (Apple silicon or Intel). Download the latest release into a new temporary folder and run its installer:
 
 ```sh
-git clone https://github.com/ksj000625/seance.git
-cd seance
-./scripts/build.sh      # builds dist/seance-darwin-arm64 and dist/seance-darwin-amd64
-./dist/install.sh       # copies the binary for this Mac to ~/.local/bin/seance and runs `seance install`
+cd "$(mktemp -d)"
+curl -fsSLO https://github.com/ksj000625/seance/releases/latest/download/seance-macos.tar.gz
+tar xzf seance-macos.tar.gz
+./seance/install.sh     # copies the binary for this Mac to ~/.local/bin/seance and runs `seance install`
 seance doctor           # every line should show ✓
 ```
 
-`seance install` writes `config.json`, registers the launchd job `local.seance.sync`, and runs the first sync. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add. It also asks whether Claude Code and Codex may search your past sessions through MCP; `--no-mcp` skips the question (`./dist/install.sh --no-mcp` works too). When run without a terminal (for example from a script or an agent's shell), it neither asks nor registers, and prints the command to run for each CLI it finds.
+The archive holds a `seance/` folder with both binaries and `install.sh`. To update, run the same commands again, from a shell with the same `CLAUDE_CONFIG_DIR` and `CODEX_HOME` as when you installed. To check the download before installing, run `curl -fsSLO https://github.com/ksj000625/seance/releases/latest/download/SHA256SUMS && shasum -a 256 -c SHA256SUMS` after `curl` downloads the archive. To build from source instead, see [Development](#development).
+
+`seance install` writes `config.json`, registers the launchd job `local.seance.sync`, and runs the first sync. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add. It also asks whether Claude Code and Codex may search your past sessions through MCP; `--no-mcp` skips the question (`./seance/install.sh --no-mcp` works too). When run without a terminal (for example from a script or an agent's shell), it neither asks nor registers, and prints the command to run for each CLI it finds.
 
 **Gatekeeper.** A binary someone sends you, for example through a browser download, carries a quarantine flag. `install.sh` removes it from the copy it installs. If macOS still refuses to open it because the developer cannot be verified, open System Settings → Privacy & Security, click **Open Anyway**, or run `xattr -d com.apple.quarantine ~/.local/bin/seance`.
 
@@ -110,6 +112,7 @@ seance restore <key>      restore a deleted session to its original path (never 
 seance mcp                MCP server on stdio (started by Claude Code or Codex)
 seance ui                 local web UI on 127.0.0.1 with a random port and token; Ctrl-C to quit
 seance reindex            rebuild the search index from backups
+seance version            print the version
 seance doctor             paths, permissions, launchd status, last sync, backup size, MCP registration, codex drift (Codex keeping a conversation outside its session files)
 ```
 
@@ -156,6 +159,17 @@ The only third-party dependency is `modernc.org/sqlite` (pure Go, no cgo).
 ./scripts/check.sh               # all checks, same as CI
 go build -o seance ./cmd/seance
 ```
+
+To build and install from source (Go 1.27.3 or later):
+
+```sh
+git clone https://github.com/ksj000625/seance.git
+cd seance
+./scripts/build.sh      # builds dist/seance-darwin-arm64 and dist/seance-darwin-amd64, and packs dist/seance-macos.tar.gz
+./dist/install.sh
+```
+
+Pushing a tag such as `v0.1.0` makes the `release` workflow build the archive and publish it as a GitHub release.
 
 ```
 cmd/seance/        CLI entry point, subcommands

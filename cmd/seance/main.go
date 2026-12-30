@@ -4,7 +4,11 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 )
+
+// version is set to the release tag by scripts/build.sh (-X main.version=...).
+var version string
 
 var commands = map[string]func(args []string) int{
 	"install":   runInstall,
@@ -19,6 +23,7 @@ var commands = map[string]func(args []string) int{
 	"ui":        runUI,
 	"doctor":    runDoctor,
 	"mcp":       runMCP,
+	"version":   runVersion,
 }
 
 const usage = `usage: seance <command> [args]
@@ -35,6 +40,7 @@ const usage = `usage: seance <command> [args]
   ui          local web UI (127.0.0.1 only, Ctrl-C to stop)
   doctor      health check
   mcp         MCP server on stdio for Claude Code and Codex
+  version     print the version
 `
 
 func main() {
@@ -48,4 +54,21 @@ func main() {
 		os.Exit(2)
 	}
 	os.Exit(run(os.Args[2:]))
+}
+
+// appVersion is the release tag stamped by scripts/build.sh, else the module version Go recorded
+// (the tag for `go install ...@vX`, a git pseudo-version for a plain build in a clone), else "dev".
+func appVersion() string {
+	if version != "" {
+		return version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "dev"
+}
+
+func runVersion(args []string) int {
+	fmt.Println("seance " + appVersion())
+	return 0
 }

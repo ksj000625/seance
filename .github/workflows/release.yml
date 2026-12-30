@@ -1,0 +1,28 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: ./scripts/check.sh
+      - run: ./scripts/build.sh
+        env:
+          VERSION: ${{ github.ref_name }}
+      # A tag with a suffix (v0.2.0-rc1) becomes a prerelease, which releases/latest skips.
+      - run: |
+          pre=
+          case $GITHUB_REF_NAME in *-*) pre=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/seance-macos.tar.gz dist/SHA256SUMS --title "$GITHUB_REF_NAME" --generate-notes $pre
+        env:
+          GH_TOKEN: ${{ github.token }}
