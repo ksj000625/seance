@@ -90,7 +90,8 @@ func OpenReadOnly(path string) (*DB, error) {
 	return &DB{db}, nil
 }
 
-// Reset empties the files, sessions, and fts tables.
+// Reset empties the files, sessions, and fts tables, then rewrites the database file, so the text of
+// a session whose backups the user deleted does not linger in free pages or the WAL.
 func (db *DB) Reset() error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -102,5 +103,14 @@ func (db *DB) Reset() error {
 			return fmt.Errorf("reset %s: %w", t, err)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("reset: %w", err)
+	}
+	if _, err := db.Exec("VACUUM"); err != nil {
+		return fmt.Errorf("reset vacuum: %w", err)
+	}
+	if _, err := db.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		return fmt.Errorf("reset checkpoint: %w", err)
+	}
+	return nil
 }

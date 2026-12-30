@@ -32,7 +32,7 @@ func DefaultConfig() (Config, error) {
 		c.ClaudeRoot = filepath.Join(d, "projects")
 	}
 	if d := os.Getenv("CODEX_HOME"); d != "" {
-		c.CodexRoot = d
+		c.CodexRoot = filepath.Clean(d)
 	}
 	return c, nil
 }

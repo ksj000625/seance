@@ -128,9 +128,17 @@ config.json                       source paths
 last_sync.json, logs/sync.log     last sync report and log
 ```
 
-`config.json` names one Claude Code folder and one Codex folder: `~/.claude/projects` and `~/.codex`, or the ones `CLAUDE_CONFIG_DIR` and `CODEX_HOME` point to in the shell you run `seance install` from. Sessions in any other folder are not backed up. `seance install` prints both folders, and warns when running it again changes them.
+`config.json` names one Claude Code folder and one Codex folder: `~/.claude/projects` and `~/.codex` by default, or `$CLAUDE_CONFIG_DIR/projects` and `$CODEX_HOME` when those are set in the shell you run `seance install` from. Sessions in any other folder are not backed up. `seance install` prints both folders, and warns when running it again changes them.
 
-Backups only grow. seance never prunes them, so they keep every session and every earlier version. To remove one session for good, for example one with a pasted secret, first delete it in Claude Code or Codex, or the next sync copies it again. Then delete the files under `backups/` whose names contain its session id, including the `.gz` and `*.prev-*` copies (for Claude Code, also the folder of the same name, which holds its subagent sessions), and run `seance reindex`.
+Backups only grow. seance never prunes them, so they keep every session and every earlier version.
+
+To take one session out of search, the web UI, and MCP, for example one with a pasted secret:
+
+1. Delete it at the source, or the next sync copies it back. For Claude Code, delete `<session id>.jsonl` and the folder of the same name (its subagent sessions) in its project folder under `~/.claude/projects`. For Codex, run `codex delete <session id>`.
+2. In `backups/claude/` or `backups/codex/`, delete every file whose name contains the session id, including the `.gz` and `*.prev-*` copies, and for Claude Code the folder of the same name.
+3. Run `seance reindex`. It rebuilds `state.db` and rewrites the file, so the text does not stay behind in it. Afterwards, check `backups/` once more in case a sync was running while you deleted.
+
+Copies elsewhere stay: a Codex subagent session has its own id, and a session that read this one through MCP keeps what it read in its own transcript.
 
 ## Uninstall
 

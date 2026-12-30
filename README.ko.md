@@ -128,9 +128,17 @@ config.json                       원본 세션 경로
 last_sync.json, logs/sync.log     마지막 sync 보고와 로그
 ```
 
-`config.json`에는 Claude Code 폴더와 Codex 폴더가 하나씩 적힙니다. 기본은 `~/.claude/projects`와 `~/.codex`이고, `seance install`을 실행한 셸에 `CLAUDE_CONFIG_DIR`나 `CODEX_HOME`이 있으면 그 폴더입니다. 다른 폴더의 세션은 백업되지 않습니다. `seance install`은 두 폴더를 출력하고, 다시 실행했을 때 폴더가 바뀌면 경고합니다.
+`config.json`에는 Claude Code 폴더와 Codex 폴더가 하나씩 적힙니다. 기본은 `~/.claude/projects`와 `~/.codex`이고, `seance install`을 실행한 셸에 `CLAUDE_CONFIG_DIR`나 `CODEX_HOME`이 있으면 `$CLAUDE_CONFIG_DIR/projects`와 `$CODEX_HOME`입니다. 다른 폴더의 세션은 백업되지 않습니다. `seance install`은 두 폴더를 출력하고, 다시 실행했을 때 폴더가 바뀌면 경고합니다.
 
-백업은 늘어나기만 합니다. seance는 백업을 정리하지 않으므로 모든 세션과 이전 버전이 계속 남습니다. 키를 붙여넣은 세션처럼 하나를 완전히 지우려면, 먼저 Claude Code나 Codex에서 그 세션을 지우세요. 그러지 않으면 다음 sync가 다시 복사합니다. 그다음 `backups/` 아래에서 이름에 그 세션 id가 들어간 파일을 `.gz`와 `*.prev-*` 사본까지 지우고(Claude Code는 서브에이전트 세션이 든 같은 이름의 폴더도), `seance reindex`를 실행하세요.
+백업은 늘어나기만 합니다. seance는 백업을 정리하지 않으므로 모든 세션과 이전 버전이 계속 남습니다.
+
+키를 붙여넣은 세션처럼 세션 하나를 검색·웹 UI·MCP에서 없애려면 다음 순서로 하세요.
+
+1. 원본을 지웁니다. 그러지 않으면 다음 sync가 다시 복사합니다. Claude Code는 `~/.claude/projects` 아래 해당 프로젝트 폴더에서 `<세션 id>.jsonl`과 같은 이름의 폴더(서브에이전트 세션)를 지웁니다. Codex는 `codex delete <세션 id>`를 실행합니다.
+2. `backups/claude/`나 `backups/codex/`에서 이름에 그 세션 id가 들어간 파일을 `.gz`와 `*.prev-*` 사본까지 모두 지우고, Claude Code는 같은 이름의 폴더도 지웁니다.
+3. `seance reindex`를 실행합니다. `state.db`를 다시 만들고 파일을 새로 쓰므로 내용이 그 안에 남지 않습니다. 지우는 동안 sync가 돌았을 수 있으니, 끝나면 `backups/`를 한 번 더 확인하세요.
+
+다른 곳의 사본은 남습니다. Codex 서브에이전트 세션은 자기 id가 따로 있고, MCP로 이 세션을 읽은 다른 세션은 읽은 내용을 자기 대화 기록에 갖고 있습니다.
 
 ## 제거
 

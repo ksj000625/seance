@@ -92,7 +92,7 @@ func TestSetupMCP_OnlyCodex(t *testing.T) {
 	var out bytes.Buffer
 	setupMCP(&out, strings.NewReader("\n"), "/opt/s", false)
 	if !strings.Contains(out.String(), "Let Codex search") || !strings.Contains(out.String(), "claude not found") ||
-		!strings.Contains(out.String(), "including deleted sessions") || !strings.Contains(out.String(), "OpenAI for Codex") {
+		!strings.Contains(out.String(), "including deleted sessions") || !strings.Contains(out.String(), "the model it runs on") {
 		t.Errorf("output:\n%s", out.String())
 	}
 	for _, c := range *calls {

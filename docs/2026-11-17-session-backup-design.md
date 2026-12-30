@@ -44,7 +44,7 @@ Exactly as in section 5 of draft v2 (cloud, multi-machine, teams, token analytic
 | Approach | Detail | Trade-offs | Outcome |
 |---|---|---|---|
 | A. Periodic CLI | launchd `StartInterval=300` → run `seance sync` and exit. UI on demand | Nothing resident; every run re-checks from scratch, so recovery from interruption is automatic. Backup latency up to 5 minutes (neither the 30-day sweep nor manual deletion is realistically going to slip through that window) | **Chosen** |
-| B. Resident daemon | Starts at login, scans every few seconds, always serves the UI | Instant backup. In exchange we take on lifecycle management, restarts, leaks, and port conflicts | Rejected — too much operational cost for a two-week experiment |
+| B. Resident daemon | Starts at login, scans every few seconds, always serves the UI | Instant backup. In exchange we take on lifecycle management, restarts, leaks, and port conflicts | Rejected — too much operational cost for a two-week build |
 | C. Menu bar app | Native macOS UI | Needs cgo/macOS UI code, duplicates the local web UI | Rejected |
 
 ## 4. Overall structure
@@ -361,5 +361,5 @@ Follows the order in section 6 of draft v2. What this design makes concrete:
 
 - The exact list of injected text to skip in Claude titles, and the list of Codex machine-injected tags — determined from the corpus
 - Log rotation policy, UI styling, minimum key prefix length
-- Gumroad API call details, form of the install script
+- Form of the install script
 - Reverse domain for the launchd plist label (placeholder `local.seance.sync`)
