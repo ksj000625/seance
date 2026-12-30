@@ -37,7 +37,7 @@ tar xzf seance-macos.tar.gz
 seance doctor           # every line should show ✓
 ```
 
-The archive holds a `seance/` folder with both binaries and `install.sh`. To update, run the same commands again. To check the download before installing, run `curl -fsSLO https://github.com/ksj000625/seance/releases/latest/download/SHA256SUMS && shasum -a 256 -c SHA256SUMS` after `curl` downloads the archive. To build from source instead, see [Development](#development).
+The archive holds a `seance/` folder with both binaries and `install.sh`. To update, run the same commands again, from a shell with the same `CLAUDE_CONFIG_DIR` and `CODEX_HOME` as when you installed. To check the download before installing, run `curl -fsSLO https://github.com/ksj000625/seance/releases/latest/download/SHA256SUMS && shasum -a 256 -c SHA256SUMS` after `curl` downloads the archive. To build from source instead, see [Development](#development).
 
 `seance install` writes `config.json`, registers the launchd job `local.seance.sync`, and runs the first sync. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add. It also asks whether Claude Code and Codex may search your past sessions through MCP; `--no-mcp` skips the question (`./seance/install.sh --no-mcp` works too). When run without a terminal (for example from a script or an agent's shell), it neither asks nor registers, and prints the command to run for each CLI it finds.
 

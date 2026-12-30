@@ -37,7 +37,7 @@ tar xzf seance-macos.tar.gz
 seance doctor           # 모든 줄에 ✓가 떠야 정상
 ```
 
-압축 파일 안에는 바이너리 두 개와 `install.sh`가 든 `seance/` 폴더가 있습니다. 업데이트할 때도 같은 명령을 다시 실행하면 됩니다. 설치 전에 내려받은 파일을 확인하려면 `curl`로 압축 파일을 받은 뒤 `curl -fsSLO https://github.com/ksj000625/seance/releases/latest/download/SHA256SUMS && shasum -a 256 -c SHA256SUMS`를 실행하세요. 소스에서 직접 빌드하려면 [개발](#개발)을 보세요.
+압축 파일 안에는 바이너리 두 개와 `install.sh`가 든 `seance/` 폴더가 있습니다. 업데이트할 때도 같은 명령을 다시 실행하면 됩니다. 이때 처음 설치할 때와 같은 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` 설정의 셸에서 실행하세요. 설치 전에 내려받은 파일을 확인하려면 `curl`로 압축 파일을 받은 뒤 `curl -fsSLO https://github.com/ksj000625/seance/releases/latest/download/SHA256SUMS && shasum -a 256 -c SHA256SUMS`를 실행하세요. 소스에서 직접 빌드하려면 [개발](#개발)을 보세요.
 
 `seance install`은 `config.json`을 쓰고, launchd 작업 `local.seance.sync`를 등록하고, 첫 sync를 실행합니다. `~/.local/bin`이 `PATH`에 없으면 설치 스크립트가 추가할 줄을 알려 줍니다. 설치할 때 Claude Code와 Codex가 MCP로 지난 세션을 검색해도 되는지도 묻습니다. `--no-mcp`를 주면 묻지 않습니다(`./seance/install.sh --no-mcp`도 됩니다). 스크립트나 에이전트의 셸처럼 터미널이 아닌 곳에서 실행하면 묻지도 등록하지도 않고, 찾은 도구마다 직접 실행할 명령을 출력합니다.
 
