@@ -116,7 +116,8 @@ func (db *DB) Reset() error {
 		return fmt.Errorf("reset checkpoint: %w", err)
 	}
 	if busy != 0 {
-		return fmt.Errorf("reset: another seance process is reading the index, so deleted text may remain in state.db-wal; close seance ui and run seance reindex again")
+		return fmt.Errorf("reset: another seance process is reading or syncing the index, so deleted text may remain in state.db-wal" +
+			" (the index refills at the next sync); close seance ui and run seance reindex again")
 	}
 	return nil
 }
