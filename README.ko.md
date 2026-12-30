@@ -94,7 +94,7 @@ cd '/Users/me/app' && claude --resume 3f9a1c2e-5b7d-4e21-9c0a-8d6f1e2b4a90
 
 > 지난주 결제 세션에서 재시도를 어떻게 하기로 했더라?
 
-긴 세션에서는 에이전트가 검색한 구절이 나온 곳으로 바로 갈 수 있습니다. 도구는 등록 이후에 시작한 세션부터 나타나며, 이미 열려 있는 세션에는 나타나지 않습니다. `seance uninstall`을 실행하면 등록이 지워집니다. 이 도구들은 백업에 있는 모든 프로젝트의 세션을 읽기 때문에, 한 프로젝트에서 일하는 에이전트도 다른 프로젝트에서 오간 내용을 볼 수 있습니다.
+긴 세션에서는 에이전트가 검색한 구절이 나온 곳으로 바로 갈 수 있습니다. 도구는 등록 이후에 시작한 세션부터 나타나며, 이미 열려 있는 세션에는 나타나지 않습니다. `seance uninstall`을 실행하면 등록이 지워집니다. 이 도구들은 백업에 있는 모든 세션을 읽습니다. 어느 프로젝트의 세션이든, 지운 세션이든, 대화에 붙여넣은 키 같은 내용까지 읽습니다. 에이전트가 읽은 내용은 그 에이전트의 모델 제공자에게 전달되므로, Codex 세션에서는 Claude Code 대화가 OpenAI로, 반대로 Claude Code 세션에서는 Codex 대화가 Anthropic으로 갈 수 있습니다. 예전 대화에는 에이전트를 조종하려고 쓴 글이 섞여 있을 수 있고, 그 글도 나머지 내용과 함께 에이전트에게 전달됩니다.
 
 ## 명령
 
@@ -127,6 +127,10 @@ state.db                          검색 인덱스 (`seance reindex`로 다시 �
 config.json                       원본 세션 경로
 last_sync.json, logs/sync.log     마지막 sync 보고와 로그
 ```
+
+`config.json`에는 Claude Code 폴더와 Codex 폴더가 하나씩 적힙니다. 기본은 `~/.claude/projects`와 `~/.codex`이고, `seance install`을 실행한 셸에 `CLAUDE_CONFIG_DIR`나 `CODEX_HOME`이 있으면 그 폴더입니다. 다른 폴더의 세션은 백업되지 않습니다. `seance install`은 두 폴더를 출력하고, 다시 실행했을 때 폴더가 바뀌면 경고합니다.
+
+백업은 늘어나기만 합니다. seance는 백업을 정리하지 않으므로 모든 세션과 이전 버전이 계속 남습니다. 키를 붙여넣은 세션처럼 하나를 완전히 지우려면, 먼저 Claude Code나 Codex에서 그 세션을 지우세요. 그러지 않으면 다음 sync가 다시 복사합니다. 그다음 `backups/` 아래에서 이름에 그 세션 id가 들어간 파일을 `.gz`와 `*.prev-*` 사본까지 지우고(Claude Code는 서브에이전트 세션이 든 같은 이름의 폴더도), `seance reindex`를 실행하세요.
 
 ## 제거
 
@@ -163,3 +167,7 @@ internal/web/      로컬 웹 UI (127.0.0.1 + 토큰)
 - 조사: [docs/2026-11-17-session-backup-draft-v2.md](docs/2026-11-17-session-backup-draft-v2.md) · 측정: [docs/measurements.md](docs/measurements.md)
 - 기여: [CONTRIBUTING.md](CONTRIBUTING.md) · 코딩 규약: [docs/coding-conventions.md](docs/coding-conventions.md)
 - 구현 계획: [docs/superpowers/plans/2026-11-17-session-backup.md](docs/superpowers/plans/2026-11-17-session-backup.md)
+
+## 라이선스
+
+[MIT](LICENSE)

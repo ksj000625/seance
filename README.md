@@ -94,7 +94,7 @@ If you agree, `seance install` registers `seance mcp` as an MCP server in Claude
 
 > What did we decide about retries in the payment session last week?
 
-In a long session, the agent can jump straight to where the phrase it searched for appears. The tools appear in sessions started after registration, not in sessions that are already open. `seance uninstall` removes the registration. The tools read every session in the backups, from any project, so an agent working in one project can see what was said in another.
+In a long session, the agent can jump straight to where the phrase it searched for appears. The tools appear in sessions started after registration, not in sessions that are already open. `seance uninstall` removes the registration. The tools read every session in the backups: from any project, including sessions you deleted, and including anything pasted into them, such as keys. What the agent reads goes to its model provider, so a Codex session can send a Claude Code conversation to OpenAI, and the other way around. Old transcripts can also contain text written to steer an agent, and that text reaches the agent along with the rest.
 
 ## Commands
 
@@ -127,6 +127,10 @@ state.db                          search index (rebuildable with `seance reindex
 config.json                       source paths
 last_sync.json, logs/sync.log     last sync report and log
 ```
+
+`config.json` names one Claude Code folder and one Codex folder: `~/.claude/projects` and `~/.codex`, or the ones `CLAUDE_CONFIG_DIR` and `CODEX_HOME` point to in the shell you run `seance install` from. Sessions in any other folder are not backed up. `seance install` prints both folders, and warns when running it again changes them.
+
+Backups only grow. seance never prunes them, so they keep every session and every earlier version. To remove one session for good, for example one with a pasted secret, first delete it in Claude Code or Codex, or the next sync copies it again. Then delete the files under `backups/` whose names contain its session id, including the `.gz` and `*.prev-*` copies (for Claude Code, also the folder of the same name, which holds its subagent sessions), and run `seance reindex`.
 
 ## Uninstall
 
@@ -161,3 +165,7 @@ internal/web/      local web UI (127.0.0.1 + token)
 - Research: [docs/2026-11-17-session-backup-draft-v2.md](docs/2026-11-17-session-backup-draft-v2.md) · Measurements: [docs/measurements.md](docs/measurements.md)
 - Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) · Coding conventions: [docs/coding-conventions.md](docs/coding-conventions.md)
 - Implementation plan: [docs/superpowers/plans/2026-11-17-session-backup.md](docs/superpowers/plans/2026-11-17-session-backup.md)
+
+## License
+
+[MIT](LICENSE)

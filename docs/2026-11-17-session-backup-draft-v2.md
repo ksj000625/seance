@@ -6,7 +6,7 @@
 
 ## TL;DR
 
-Both Claude Code and Codex CLI store sessions as local JSONL files, and neither has an official schema — the format changes from version to version. So the safe MVP design centers on "incremental backup of whole source files," with parsing layered thinly on top. Session loss is real — on the author's machine, the oldest Claude session was exactly 30 days old. However, this loss can also be prevented with a single setting (`cleanupPeriodDays`), so "deletion prevention" alone isn't enough to justify charging money (see Section 7, Risk 1, and Section 8, Decisions).
+Both Claude Code and Codex CLI store sessions as local JSONL files, and neither has an official schema — the format changes from version to version. So the safe MVP design centers on "incremental backup of whole source files," with parsing layered thinly on top. Session loss is real — on the author's machine, the oldest Claude session was exactly 30 days old. However, this loss can also be prevented with a single setting (`cleanupPeriodDays`), so deletion prevention alone is a thin reason to install a tool; unified search, resume, and restore have to carry it (see Section 7, Risk 1, and Section 8, Decisions).
 
 ## 1. Claude Code session storage
 
@@ -146,28 +146,19 @@ flowchart TD
 3. Indexer + search. FTS5 schema, text extraction, title rules (threads first for Codex), cwd-based project grouping, subagent grouping
 4. open-in-place + CLI. `list/search/show/resume`. Up to here is "working value"
 5. Minimal UI (local web)
-6. Payments/licensing
-7. Dogfooding
-8. Landing page + early bird — headline "Pick up even deleted sessions where you left off" (Section 8, Decision A)
-9. Release + community posts
-10. Buffer
-
-### Success criteria
-
-- At least one paid purchase within 2 weeks → next stage
-- Zero → pivot the assets to idea #4 (an agent regression-test harness)
+6. Dogfooding
+7. Release + community posts
+8. Buffer
 
 ## 7. Risks
 
-1. **A single setting neutralizes the selling point**: one line, `"cleanupPeriodDays": 3650`, makes the 30-day deletion go away. This is already in public docs and blog posts. Codex has no automatic deletion to begin with. → It's hard to charge money just for "your sessions get deleted after 30 days." Paid differentiation has to come from unified search + resume (+ restore from Section 8)
+1. **A single setting removes the main reason to install**: one line, `"cleanupPeriodDays": 3650`, makes the 30-day deletion go away. This is already in public docs and blog posts. Codex has no automatic deletion to begin with. → "Your sessions get deleted after 30 days" alone is a weak reason to install seance. The value has to come from unified search + resume (+ restore from Section 8)
 2. Tracking format changes: both change without a schema. Mitigation: separating backup from parsing, plus a tolerant parser
 3. Codex source of truth moving to SQLite: the paginated migration is underway. File backup may miss conversations. Mitigation: the detection mechanism in F1
-4. Free OSS alternatives: SpecStory, deja-vu, claude-devtools
-5. Willingness to pay is unverified — that's the purpose of this experiment
 
 ## 8. Decisions
 
-- ~~v1 differentiator~~ → **Decision (2026-11-17): A. Include restoring deleted sessions in v1.** Copy the backup only into the empty slot at the original path (refuse if a file already exists), then continue working with `claude --resume`/`codex resume`. Landing headline: "Pick up even deleted sessions where you left off"
+- ~~v1 differentiator~~ → **Decision (2026-11-17): A. Include restoring deleted sessions in v1.** Copy the backup only into the empty slot at the original path (refuse if a file already exists), then continue working with `claude --resume`/`codex resume`.
 - **Decision (2026-11-17): Go stack.** Single binary, `modernc.org/sqlite` (pure Go, FTS5), web UI embedded via `embed`. Use a single periodic scan instead of file watching (FSEvents/fsnotify) — on macOS fsnotify uses kqueue, which needs one fd per file
 
 ## Changes from v1
@@ -176,7 +167,7 @@ flowchart TD
 |---|---|---|---|---|
 | 1 | Claude project key | Decode folder name | JSONL `cwd` field | Folder names are a lossy transformation (counterexample measured on the author's machine) |
 | 2 | Codex title | Parse with machine blocks stripped | `threads.title`/`first_user_message` first, parsing as fallback | Already present in state_5 |
-| 3 | Risks | Free alternatives, format changes | Selling point neutralized by a single setting moved to #1 | `cleanupPeriodDays`, no automatic deletion in Codex |
+| 3 | Risks | Free alternatives, format changes | Deletion prevented by a single setting moved to #1 | `cleanupPeriodDays`, no automatic deletion in Codex |
 | 4 | Incremental copy | Assumes append-only | On shrink/change, copy whole file as new generation and keep existing backup | Append-only unverified |
 | 5 | Codex SQLite | Not mentioned | Detection mechanism for paginated source-of-truth migration | some sessions already paginated, thread_history_1.sqlite exists |
 | 6 | .zst | Must handle | Whole-file copy only, parser low priority | Zero files measured on the author's machine |

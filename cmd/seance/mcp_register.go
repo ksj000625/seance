@@ -104,6 +104,9 @@ func setupMCP(w io.Writer, in io.Reader, exe string, noMCP bool) {
 	for i, c := range found {
 		labels[i] = c.Label
 	}
+	fmt.Fprintln(w, "The seance MCP tools let the agent read every backed-up session from every project, including deleted"+
+		" sessions and anything pasted into them. What the agent reads goes to its model provider (Anthropic for"+
+		" Claude Code, OpenAI for Codex).")
 	fmt.Fprintf(w, "Let %s search your past sessions through MCP? [Y/n] ", strings.Join(labels, " and "))
 	line, _ := bufio.NewReader(in).ReadString('\n') // empty line means EOF with no input, which counts as no
 	if ans := strings.ToLower(strings.TrimSpace(line)); line == "" || (ans != "" && ans != "y" && ans != "yes") {

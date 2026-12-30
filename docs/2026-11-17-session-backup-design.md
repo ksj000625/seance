@@ -8,7 +8,7 @@
 
 Claude Code and Codex CLI sessions get deleted. Claude Code removes them automatically after 30 days by default; Codex removes them permanently with `codex delete`. This app continuously backs up sessions byte-for-byte, lets you find sessions from both tools in one place, and **lets you restore even deleted sessions and keep working in them**.
 
-It was originally planned as a two-week sales experiment (success criterion: one paid purchase), but v1 ships for free (decided 2026-11-17). When to go paid, and the success criterion at that point, will be decided later. Design priorities: ① the backup never loses data ② one person finishes it in two weeks ③ "pick up a deleted session and keep working" actually works.
+Design priorities: ① the backup never loses data ② one person finishes it in two weeks ③ "pick up a deleted session and keep working" actually works.
 
 ### Goals
 
@@ -37,7 +37,7 @@ Exactly as in section 5 of draft v2 (cloud, multi-machine, teams, token analytic
 | Stack | Single Go binary, SQLite FTS5 via `modernc.org/sqlite` (pure Go), web UI bundled with `embed` | Owner's decision |
 | Execution model | No resident daemon. launchd runs `seance sync` every 5 minutes; the UI runs only on demand via `seance ui` | Owner's decision |
 | Change detection | Periodic scans only, no file watching (FSEvents/fsnotify) | Designer's call, approved by owner |
-| Free/paid | v1 is entirely free, no license code. Monetization later (candidate: charge only for restore) | Owner's decision |
+| License | Free and open source (MIT), no license code | Owner's decision |
 
 ## 3. Approaches considered
 
@@ -328,10 +328,9 @@ seance doctor             paths, permissions, launchd status, last sync time, to
 - Three screens: list (project tree + sessions), search results, session detail (raw text + buttons)
 - Security: bind only to `127.0.0.1`. On launch, generate a random token, open the browser at `http://127.0.0.1:<port>/?t=<token>`, and store it in a cookie. Requests without the token get 403. Restore requires POST + token check + a `Host` header equal to `127.0.0.1:<port>` (so other web pages or DNS rebinding can't trigger a restore)
 
-## 13. Distribution (no license)
+## 13. Distribution
 
-- v1 is entirely free. No license or payment code is built (owner's decision, 2026-11-17)
-- Candidate for future monetization (only reviewed so far): charge only for restore. The check would live in one place, the entry function of `internal/restore`; backup always works regardless of license
+- Free and open source under the MIT license. There is no license or payment code (owner's decision)
 - Distribution: unsigned arm64 and amd64 binaries + an install script (download → `xattr -d com.apple.quarantine` → place in `~/.local/bin` or `/usr/local/bin` → `seance install`)
 - Permissions: `~/.claude`, `~/.codex`, and `~/Library/Application Support` are not macOS protected folders (TCC), so Full Disk Access is not required
 
@@ -356,7 +355,7 @@ Follows the order in section 6 of draft v2. What this design makes concrete:
 4. `resume/restore`
 5. `ui`
 6. Distribution script
-7–10. Dogfooding, landing page, release, buffer
+7–10. Dogfooding, release, community posts, buffer
 
 ## 17. Left to the builder
 

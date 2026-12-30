@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ksj000625/seance/internal/source"
 )
 
 func TestPlist(t *testing.T) {
@@ -15,6 +18,7 @@ func TestPlist(t *testing.T) {
 		"<string>sync</string>",
 		"<key>StartInterval</key>\n\t<integer>300</integer>",
 		"<key>RunAtLoad</key>\n\t<true/>",
+		"<key>ProcessType</key>\n\t<string>Background</string>",
 		"<key>StandardOutPath</key>\n\t<string>/Users/me/Library/Application Support/seance/logs/sync.log</string>",
 		"<key>StandardErrorPath</key>\n\t<string>/Users/me/Library/Application Support/seance/logs/sync.log</string>",
 	} {
@@ -51,5 +55,25 @@ func TestWriteFileAtomic(t *testing.T) {
 	}
 	if es, _ := os.ReadDir(dir); len(es) != 1 {
 		t.Errorf("leftover files: %v", es)
+	}
+}
+
+func TestReportRoots(t *testing.T) {
+	c := source.Config{ClaudeRoot: "/Users/me/.claude/projects", CodexRoot: "/Users/me/.codex"}
+	var out bytes.Buffer
+	reportRoots(&out, source.Config{}, false, c)
+	want := "backing up Claude Code sessions from /Users/me/.claude/projects\nbacking up Codex sessions from /Users/me/.codex\n"
+	if out.String() != want {
+		t.Errorf("first install:\n%s", out.String())
+	}
+	out.Reset()
+	reportRoots(&out, c, true, c)
+	if out.String() != want {
+		t.Errorf("same roots must not warn:\n%s", out.String())
+	}
+	out.Reset()
+	reportRoots(&out, source.Config{ClaudeRoot: "/Users/me/.claude-work/projects", CodexRoot: "/Users/me/.codex"}, true, c)
+	if !strings.Contains(out.String(), "note: these changed from /Users/me/.claude-work/projects and /Users/me/.codex") {
+		t.Errorf("changed roots must warn:\n%s", out.String())
 	}
 }
