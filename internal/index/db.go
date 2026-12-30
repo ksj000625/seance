@@ -90,7 +90,8 @@ func OpenReadOnly(path string) (*DB, error) {
 	return &DB{db}, nil
 }
 
-// Reset empties the files, sessions, and fts tables.
+// Reset empties the files, sessions, and fts tables, then rewrites the database file, so the text of
+// a session whose backups the user deleted does not linger in free pages or the WAL.
 func (db *DB) Reset() error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -102,5 +103,21 @@ func (db *DB) Reset() error {
 			return fmt.Errorf("reset %s: %w", t, err)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("reset: %w", err)
+	}
+	// A failure from here on leaves the index empty until the next sync rebuilds it; no data is lost.
+	if _, err := db.Exec("VACUUM"); err != nil {
+		return fmt.Errorf("reset vacuum (the index refills at the next sync): %w", err)
+	}
+	// A reader (seance ui, an MCP call) blocks the checkpoint without an error: SQLite reports busy=1.
+	var busy, logFrames, done int
+	if err := db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &logFrames, &done); err != nil {
+		return fmt.Errorf("reset checkpoint: %w", err)
+	}
+	if busy != 0 {
+		return fmt.Errorf("reset: another seance process is reading or syncing the index, so deleted text may remain in state.db-wal" +
+			" (the index refills at the next sync); close seance ui and run seance reindex again")
+	}
+	return nil
 }

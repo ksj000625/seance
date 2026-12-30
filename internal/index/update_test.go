@@ -693,3 +693,53 @@ func TestDeleteFTS_KeepsOtherFilesInRange(t *testing.T) {
 		t.Errorf("b's rows: %d, want %d", n, before)
 	}
 }
+
+// TestReset_ForgetsDeletedText covers the README's steps to remove one session: once its backups are
+// gone, a reindex must not leave its text in state.db or the WAL.
+func TestReset_ForgetsDeletedText(t *testing.T) {
+	c, db := setup(t)
+	const canary = "canary-key-7f3a9c1e"
+	rel := proj + "/" + uuid1 + ".jsonl"
+	putBackup(t, c, source.Claude, rel, claudeJSONL(uuid1, "the key is "+canary))
+	update(t, c, db)
+	if err := os.Remove(c.BackupPath(source.Claude, rel)); err != nil {
+		t.Fatal(err)
+	}
+	update(t, c, db) // a sync between the deletion and the reindex only deletes rows
+	if err := db.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	update(t, c, db)
+	for _, f := range []string{"state.db", "state.db-wal"} {
+		b, err := os.ReadFile(filepath.Join(c.DataDir, f))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if bytes.Contains(b, []byte(canary)) {
+			t.Errorf("%s still holds the deleted text", f)
+		}
+	}
+}
+
+func TestReset_ReaderOpenFails(t *testing.T) {
+	c, db := setup(t)
+	putBackup(t, c, source.Claude, proj+"/"+uuid1+".jsonl", claudeJSONL(uuid1, "one"))
+	update(t, c, db)
+	ro, err := OpenReadOnly(filepath.Join(c.DataDir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	tx, err := ro.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM sessions`).Scan(&n); err != nil { // holds a read snapshot
+		t.Fatal(err)
+	}
+	if err := db.Reset(); err == nil || !strings.Contains(err.Error(), "close seance ui") {
+		t.Errorf("Reset with a reader open: err = %v", err)
+	}
+}

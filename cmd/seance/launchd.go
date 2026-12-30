@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,6 +47,8 @@ func plist(exe, dataDir string) string {
 	<integer>300</integer>
 	<key>RunAtLoad</key>
 	<true/>
+	<key>ProcessType</key>
+	<string>Background</string>
 	<key>StandardOutPath</key>
 	<string>` + log + `</string>
 	<key>StandardErrorPath</key>
@@ -99,10 +103,15 @@ func runInstall(args []string) int {
 		fmt.Fprintln(os.Stderr, "install:", err)
 		return 1
 	}
+	prev, prevErr := source.LoadConfig(c.DataDir)
 	if err := c.Save(); err != nil {
 		fmt.Fprintln(os.Stderr, "install:", err)
 		return 1
 	}
+	if prevErr != nil && !errors.Is(prevErr, os.ErrNotExist) {
+		fmt.Println("note: could not read the previous config, replaced it:", prevErr)
+	}
+	reportRoots(os.Stdout, prev, prevErr == nil, c)
 	exe, err := resolvedExe()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "install: resolve executable:", err)
@@ -114,8 +123,8 @@ func runInstall(args []string) int {
 		return 1
 	}
 	// launchd opens the log file itself, so its directory must exist first.
-	for _, d := range []string{filepath.Dir(path), filepath.Join(c.DataDir, "logs")} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+	for d, mode := range map[string]os.FileMode{filepath.Dir(path): 0o755, filepath.Join(c.DataDir, "logs"): 0o700} {
+		if err := os.MkdirAll(d, mode); err != nil {
 			fmt.Fprintln(os.Stderr, "install:", err)
 			return 1
 		}
@@ -174,4 +183,14 @@ func runUninstall(args []string) int {
 	}
 	fmt.Println("uninstalled; backups kept in", c.DataDir)
 	return 0
+}
+
+// reportRoots prints the folders seance backs up, and warns when a reinstall changed them
+// (a shell without the CLAUDE_CONFIG_DIR or CODEX_HOME set at the first install).
+func reportRoots(w io.Writer, prev source.Config, hadPrev bool, c source.Config) {
+	fmt.Fprintf(w, "backing up Claude Code sessions from %s\nbacking up Codex sessions from %s\n", c.ClaudeRoot, c.CodexRoot)
+	if hadPrev && (prev.ClaudeRoot != c.ClaudeRoot || prev.CodexRoot != c.CodexRoot) {
+		fmt.Fprintf(w, "note: these changed from %s and %s; to go back, run seance install again from a shell"+
+			" with CLAUDE_CONFIG_DIR and CODEX_HOME set (or unset) as they were then\n", prev.ClaudeRoot, prev.CodexRoot)
+	}
 }

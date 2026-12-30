@@ -94,7 +94,7 @@ If you agree, `seance install` registers `seance mcp` as an MCP server in Claude
 
 > What did we decide about retries in the payment session last week?
 
-In a long session, the agent can jump straight to where the phrase it searched for appears. The tools appear in sessions started after registration, not in sessions that are already open. `seance uninstall` removes the registration. The tools read every session in the backups, from any project, so an agent working in one project can see what was said in another.
+In a long session, the agent can jump straight to where the phrase it searched for appears. The tools appear in sessions started after registration, not in sessions that are already open. `seance uninstall` removes the registration. The tools read every session in the backups: from any project, including sessions you deleted, and including anything pasted into them, such as keys. What the agent reads goes to its model provider, so a Codex session can send a Claude Code conversation to OpenAI, and the other way around. Old transcripts can also contain text written to steer an agent, and that text reaches the agent along with the rest.
 
 ## Commands
 
@@ -127,6 +127,18 @@ state.db                          search index (rebuildable with `seance reindex
 config.json                       source paths
 last_sync.json, logs/sync.log     last sync report and log
 ```
+
+`config.json` names one Claude Code folder and one Codex folder: `~/.claude/projects` and `~/.codex` by default, or `$CLAUDE_CONFIG_DIR/projects` and `$CODEX_HOME` when those are set in the shell you run `seance install` from. Sessions in any other folder are not backed up. `seance install` prints both folders, and warns when running it again changes them.
+
+Backups only grow. seance never prunes them, so they keep every session and every earlier version.
+
+To take one session out of search, the web UI, and MCP, for example one with a pasted secret:
+
+1. Delete it at the source, or the next sync copies it back. For Claude Code, delete `<session id>.jsonl` and the folder of the same name (its subagent sessions) in its project folder under `~/.claude/projects`. For Codex, run `codex delete <session id>`.
+2. In `backups/claude/` or `backups/codex/`, delete every file whose name contains the session id, including the `.gz` and `*.prev-*` copies, and for Claude Code the folder of the same name.
+3. Close `seance ui` if it is open, and run `seance reindex`. It rebuilds `state.db` and rewrites the file, so the text does not stay behind in it. Afterwards, check `backups/` once more in case a sync was running while you deleted; if a file came back, delete it and run `seance reindex` again.
+
+Copies elsewhere stay: a Codex subagent session has its own id, and a session that read this one through MCP keeps what it read in its own transcript.
 
 ## Uninstall
 
@@ -161,3 +173,7 @@ internal/web/      local web UI (127.0.0.1 + token)
 - Research: [docs/2026-11-17-session-backup-draft-v2.md](docs/2026-11-17-session-backup-draft-v2.md) · Measurements: [docs/measurements.md](docs/measurements.md)
 - Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) · Coding conventions: [docs/coding-conventions.md](docs/coding-conventions.md)
 - Implementation plan: [docs/superpowers/plans/2026-11-17-session-backup.md](docs/superpowers/plans/2026-11-17-session-backup.md)
+
+## License
+
+[MIT](LICENSE)

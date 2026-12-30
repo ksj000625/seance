@@ -10,7 +10,7 @@ issue → branch → pull request → CI green → squash merge
 
 - Every change starts from an issue. One issue, one branch, one PR.
 - One task from the [implementation plan](docs/superpowers/plans/2026-11-17-session-backup.md) per PR. Don't bundle tasks.
-- Never push to `main` directly. (Branch protection isn't available on this private repo's plan, so this is a rule, not a setting.)
+- Never push to `main` directly.
 
 ## Branches
 

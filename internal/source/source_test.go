@@ -243,3 +243,20 @@ func TestConfig_BackupPath(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestSave_DataDirPrivate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "seance")
+	if err := os.Mkdir(dir, 0o755); err != nil { // an install from before data dirs were private
+		t.Fatal(err)
+	}
+	if err := (Config{DataDir: dir}).Save(); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o700 {
+		t.Errorf("data dir mode %v, want 0700", fi.Mode().Perm())
+	}
+}

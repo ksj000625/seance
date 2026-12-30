@@ -32,7 +32,7 @@ func DefaultConfig() (Config, error) {
 		c.ClaudeRoot = filepath.Join(d, "projects")
 	}
 	if d := os.Getenv("CODEX_HOME"); d != "" {
-		c.CodexRoot = d
+		c.CodexRoot = filepath.Clean(d)
 	}
 	return c, nil
 }
@@ -51,10 +51,14 @@ func LoadConfig(dataDir string) (Config, error) {
 	return c, nil
 }
 
-// Save writes config.json into c.DataDir.
+// Save writes config.json into c.DataDir, creating it (or tightening an existing one) as 0700:
+// the backups and state.db hold whole conversations.
 func (c Config) Save() error {
-	if err := os.MkdirAll(c.DataDir, 0o755); err != nil {
+	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {
 		return fmt.Errorf("create data dir %s: %w", c.DataDir, err)
+	}
+	if err := os.Chmod(c.DataDir, 0o700); err != nil {
+		return fmt.Errorf("restrict data dir %s: %w", c.DataDir, err)
 	}
 	b, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
