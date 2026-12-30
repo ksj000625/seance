@@ -56,7 +56,8 @@ func main() {
 	os.Exit(run(os.Args[2:]))
 }
 
-// appVersion is the release tag, else the module version from `go install ...@vX`, else "dev".
+// appVersion is the release tag stamped by scripts/build.sh, else the module version Go recorded
+// (the tag for `go install ...@vX`, a git pseudo-version for a plain build in a clone), else "dev".
 func appVersion() string {
 	if version != "" {
 		return version

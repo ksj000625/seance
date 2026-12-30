@@ -14,9 +14,6 @@ func TestMain(m *testing.M) {
 }
 
 func TestAppVersion(t *testing.T) {
-	if got := appVersion(); got != "dev" {
-		t.Errorf("unstamped test binary: appVersion() = %q, want dev", got)
-	}
 	old := version
 	t.Cleanup(func() { version = old })
 	version = "v1.2.3"

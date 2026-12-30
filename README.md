@@ -27,15 +27,17 @@ Once the file is gone, `claude --resume` and `codex resume` can no longer find i
 
 ## Install
 
-Requires macOS (Apple silicon or Intel). Download the latest release and run its installer:
+Requires macOS 13 or later (Apple silicon or Intel). Download the latest release into a new temporary folder and run its installer:
 
 ```sh
-curl -fsSL https://github.com/ksj000625/seance/releases/latest/download/seance-macos.tar.gz | tar xz
+cd "$(mktemp -d)"
+curl -fsSLO https://github.com/ksj000625/seance/releases/latest/download/seance-macos.tar.gz
+tar xzf seance-macos.tar.gz
 ./seance/install.sh     # copies the binary for this Mac to ~/.local/bin/seance and runs `seance install`
 seance doctor           # every line should show ✓
 ```
 
-The download is a `seance/` folder with both binaries and `install.sh`; you can delete it once installed. To update, run the same two lines again. Each release also lists a `SHA256SUMS` file to check the download against. To build from source instead, see [Development](#development).
+The archive holds a `seance/` folder with both binaries and `install.sh`. To update, run the same commands again. To check the download before installing, run `curl -fsSLO https://github.com/ksj000625/seance/releases/latest/download/SHA256SUMS && shasum -a 256 -c SHA256SUMS` after `curl` downloads the archive. To build from source instead, see [Development](#development).
 
 `seance install` writes `config.json`, registers the launchd job `local.seance.sync`, and runs the first sync. If `~/.local/bin` is not on your `PATH`, the installer prints the line to add. It also asks whether Claude Code and Codex may search your past sessions through MCP; `--no-mcp` skips the question (`./seance/install.sh --no-mcp` works too). When run without a terminal (for example from a script or an agent's shell), it neither asks nor registers, and prints the command to run for each CLI it finds.
 
