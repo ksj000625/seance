@@ -1,4 +1,9 @@
-# seance
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+  <img src="docs/images/logo.svg" alt="seance" width="300">
+</picture>
+</h1>
 
 English · [한국어](README.ko.md)
 
